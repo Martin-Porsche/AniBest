@@ -274,3 +274,22 @@ test('recent discovery requests released titles, rejects leaked future records, 
   assert.deepEqual(page.items.map(({ id, ageRating }) => [id, ageRating]), [['kitsu-12', 'R']])
   assert.equal(page.hasMore, true)
 })
+
+test('accepts ecchi when Kitsu marks it R and not NSFW, but rejects restricted records', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [
+      anime('6550', { canonicalTitle: 'High School DxD', ageRating: 'R' }, ['c1']),
+      anime('6551', { ageRating: 'R', nsfw: true }, ['c1']),
+      anime('6552', { ageRating: 'R18' }, ['c1']),
+      anime('6553', { ageRating: 'R' }, ['c1', 'c2']),
+    ],
+    included: [category('c1', 'ecchi', 'Ecchi'), category('c2', 'hentai', 'Hentai')],
+  }))
+  for (const filters of [undefined, { age: 'R' }]) {
+    const results = await searchAnime('High School DxD', { filters })
+    const page = await discoverAnime(1, { filters })
+    assert.deepEqual(results.map(({ id }) => id), ['kitsu-6550'])
+    assert.deepEqual(page.items.map(({ id }) => id), ['kitsu-6550'])
+  }
+  assert.deepEqual(await searchAnime('High School DxD', { filters: { age: 'PG' } }), [])
+})

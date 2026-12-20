@@ -15,7 +15,7 @@ const SORT_KEYS = new Map([
   ['popular', 'popularityRank'], ['recent', '-startDate'], ['rated', 'ratingRank'],
 ])
 const RELEASED_STATUSES = new Set(['current', 'finished'])
-const EXCLUDED_CATEGORIES = new Set(['adult', 'ecchi', 'erotica', 'explicit-sex', 'hentai', 'pornography'])
+const EXCLUDED_CATEGORIES = new Set(['adult', 'erotica', 'explicit-sex', 'hentai', 'pornography'])
 const SUBTYPES = new Map([['TV', 'Seriál'], ['movie', 'Film'], ['special', 'Speciál'], ['music', 'Hudební']])
 const GENRES = new Map([
   ['action', 'Akční'], ['adventure', 'Dobrodružné'], ['comedy', 'Komedie'],
