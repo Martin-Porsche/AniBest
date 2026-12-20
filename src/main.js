@@ -1,4 +1,5 @@
 import './styles.css'
+import brandMark from './anibest-mark.svg?no-inline'
 import { catalog, statuses, catalogSearch, filterDiscovery, normalizeEntry } from './domain.js'
 import { sync } from './sync.js'
 
@@ -78,10 +79,10 @@ function discover() {
     cover(anime), safe(anime.title), safe(anime.genre), safe(anime.episodes), safe(anime.description))
 }
 function render() {
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', label)).join(''),
     session?.user ? 'Účet' : sync.configured ? 'Přihlásit se' : 'Místní demo',
-    view === 'library' ? library() : discover())
+    view === 'library' ? library() : discover(), brandMark)
   document.title = tabs[view] + ' · AniBest'
   if (busy) setBusy(true)
   if (view === 'discover') wireSwipe()
