@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { catalogFilters, discoverAnime, searchAnime } from '../src/catalog-api.js'
+import { normalizeEntry } from '../src/domain.js'
 
 function anime(id, attributes = {}, related = []) {
   return {
@@ -292,4 +293,76 @@ test('accepts ecchi when Kitsu marks it R and not NSFW, but rejects restricted r
     assert.deepEqual(page.items.map(({ id }) => id), ['kitsu-6550'])
   }
   assert.deepEqual(await searchAnime('High School DxD', { filters: { age: 'PG' } }), [])
+})
+
+test('Isekai uses the exact category and keeps the broad genre, age, sorting, and raw pagination', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url))
+    return Response.json({
+      data: [
+        anime('31', { canonicalTitle: 'Another world' }, ['isekai', 'fantasy']),
+        anime('32', {}, ['similar-name', 'fantasy']),
+        anime('33', { ageRating: 'R18' }, ['isekai', 'fantasy']),
+        anime('34', { ageRating: 'G' }, ['isekai', 'fantasy']),
+        anime('35', { nsfw: true }, ['isekai', 'fantasy']),
+        anime('36', {}, ['isekai', 'fantasy', 'restricted']),
+      ],
+      included: [
+        category('isekai', 'isekai', 'Isekai'),
+        category('fantasy', 'fantasy', 'Fantasy'),
+        category('similar-name', 'isekai-adventure', 'Isekai Adventure'),
+        category('restricted', 'hentai', 'Hentai'),
+      ],
+      meta: { count: 18 },
+    })
+  })
+
+  const page = await discoverAnime(2, { filters: { genre: 'isekai', age: 'PG', sort: 'rated' } })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].searchParams.get('filter[categories]'), 'isekai')
+  assert.equal(calls[0].searchParams.get('filter[ageRating]'), 'PG')
+  assert.equal(calls[0].searchParams.get('sort'), 'ratingRank')
+  assert.equal(calls[0].searchParams.get('page[offset]'), '12')
+  assert.equal(calls[0].searchParams.get('page[limit]'), '12')
+  assert.equal(page.hasMore, false)
+  assert.deepEqual(page.items.map(({ id, genre, ageRating }) => [id, genre, ageRating]), [['kitsu-31', 'Fantasy', 'PG']])
+  const saved = normalizeEntry({ anime_id: page.items[0].id, anime: page.items[0], status: 'planned' })
+  assert.equal(saved.anime.genre, 'Fantasy')
+})
+
+test('Romcom requires both exact romance and comedy tags without relabeling the saved genre', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url))
+    return Response.json({
+      data: [
+        anime('41', {}, ['drama', 'romance', 'comedy']),
+        anime('42', {}, ['romance']),
+        anime('43', {}, ['comedy']),
+        anime('44', {}, ['romance', 'similar-name']),
+        anime('45', {}, ['composite-name']),
+        anime('46', {}, ['romance', 'comedy', 'restricted']),
+        anime('47', { ageRating: 'R' }, ['romance', 'comedy']),
+      ],
+      included: [
+        category('drama', 'drama', 'Drama'),
+        category('romance', 'romance', 'Romance'),
+        category('comedy', 'comedy', 'Comedy'),
+        category('similar-name', 'dark-comedy', 'Dark Comedy'),
+        category('composite-name', 'romantic-comedy', 'Romantic Comedy'),
+        category('restricted', 'erotica', 'Erotica'),
+      ],
+    })
+  })
+
+  const items = await searchAnime('First date', { filters: { genre: 'romantic-comedy', age: 'PG' } })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].searchParams.get('filter[categories]'), 'romance,comedy')
+  assert.equal(calls[0].searchParams.get('filter[ageRating]'), 'PG')
+  assert.equal(calls[0].searchParams.get('filter[text]'), 'First date')
+  assert.equal(calls[0].searchParams.has('sort'), false)
+  assert.deepEqual(items.map(({ id, genre, ageRating }) => [id, genre, ageRating]), [['kitsu-41', 'Drama', 'PG']])
+  const saved = normalizeEntry({ anime_id: items[0].id, anime: items[0], status: 'planned' })
+  assert.equal(saved.anime.genre, 'Drama')
 })

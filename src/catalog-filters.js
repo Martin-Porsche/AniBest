@@ -26,19 +26,18 @@ export function renderCatalogAge(rating) {
     ? '<span class="catalog-age-code">Kitsu: ' + rating + '</span>' : ''
 }
 
-const frontGenres = ['all', 'action', 'fantasy', 'comedy']
-const directGenres = [
-  ...frontGenres.map((id) => genres.find(([value]) => value === id)),
-  ...genres.filter(([id]) => !frontGenres.includes(id)),
+const discoverThemes = [
+  ['all', 'Všechny'], ['isekai', 'Isekai'], ['romantic-comedy', 'Romcom'],
+  ['school-life', 'Školní'], ['supernatural', 'Nadpřirozené'], ['mecha', 'Mecha'],
 ]
 
 export function renderDiscoverGenres(selectedGenre = 'all') {
-  const selected = choice(genres, selectedGenre)
-  const buttons = directGenres.map(([id, name]) =>
+  const selected = choice(discoverThemes, selectedGenre)
+  const buttons = discoverThemes.map(([id, name]) =>
     '<button class="button button-secondary catalog-genre" type="button" data-action="discover-genre" data-id="' + id
-    + '" aria-pressed="' + (selected === id) + '"' + (id === 'all' ? ' aria-label="Všechny žánry"' : '')
-    + '>' + (id === 'all' ? 'Všechny' : name) + '</button>').join('')
-  return '<div class="catalog-genres" role="group" aria-label="Žánry anime" data-discover-genre-list>' + buttons + '</div>'
+    + '" aria-pressed="' + (selected === id) + '"' + (id === 'all' ? ' aria-label="Všechny kategorie"' : '')
+    + '>' + name + '</button>').join('')
+  return '<div class="catalog-genres" role="group" aria-label="Témata anime" data-discover-genre-list>' + buttons + '</div>'
 }
 
 export function renderCatalogFilters(filters = {}, scope = 'discover', options = {}) {

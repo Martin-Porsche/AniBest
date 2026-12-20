@@ -5,8 +5,12 @@ const QUERY_LIMIT = 80
 const TIMEOUT_MS = 5000
 const RETRY_DELAY_MS = 250
 const CATALOG_ACCENT = '#586f75'
+const THEME_CATEGORIES = new Map([
+  ['isekai', ['isekai']], ['romantic-comedy', ['romance', 'comedy']],
+  ['school-life', ['school-life']], ['supernatural', ['supernatural']], ['mecha', ['mecha']],
+])
 export const catalogFilters = Object.freeze({
-  genre: Object.freeze(['all', 'action', 'adventure', 'comedy', 'drama', 'fantasy', 'horror', 'mystery', 'romance', 'science-fiction', 'slice-of-life', 'sports']),
+  genre: Object.freeze(['all', 'action', 'adventure', 'comedy', 'drama', 'fantasy', 'horror', 'mystery', 'romance', 'science-fiction', 'slice-of-life', 'sports', ...THEME_CATEGORIES.keys()]),
   age: Object.freeze(['all', 'G', 'PG', 'R']),
   sort: Object.freeze(['popular', 'recent', 'rated']),
 })
@@ -121,10 +125,14 @@ function selectedFilters(input, defaultSort) {
   }
 }
 
+function selectedCategories(genre) {
+  return genre === 'all' ? [] : THEME_CATEGORIES.get(genre) || [genre]
+}
+
 function providerFilters({ age, genre, sort }) {
   const params = {}
   if (age !== 'all') params['filter[ageRating]'] = age
-  if (genre !== 'all') params['filter[categories]'] = genre
+  if (genre !== 'all') params['filter[categories]'] = selectedCategories(genre).join(',')
   if (sort) params.sort = SORT_KEYS.get(sort)
   if (sort === 'recent') params['filter[status]'] = [...RELEASED_STATUSES].join(',')
   return params
@@ -178,6 +186,7 @@ function mapAnime(payload, filters) {
     .filter((entry) => entry?.type === 'categories')
     .map(({ id, attributes }) => [id, attributes]))
   const items = new Map()
+  const required = selectedCategories(filters.genre)
   for (const resource of payload.data.slice(0, PAGE_SIZE)) {
     const id = resource?.id
     const a = resource?.attributes
@@ -188,12 +197,12 @@ function mapAnime(payload, filters) {
     const related = resource.relationships?.categories?.data
     const tags = Array.isArray(related) ? related.map((category) => categories.get(category?.id)).filter(Boolean) : []
     if (tags.some(({ slug }) => EXCLUDED_CATEGORIES.has(slug))) continue
-    if (filters.genre !== 'all' && !tags.some(({ slug }) => slug === filters.genre)) continue
+    if (!required.every((genre) => tags.some(({ slug }) => slug === genre))) continue
     const title = [a.canonicalTitle, a.titles?.en_jp, a.titles?.en, a.titles?.ja_jp]
       .map((value) => compactText(value, 160)).find(Boolean)
     if (!title) continue
 
-    const genre = GENRES.get(filters.genre)
+    const genre = (!THEME_CATEGORIES.has(filters.genre) && GENRES.get(filters.genre))
       || tags.map(({ slug }) => GENRES.get(slug)).find(Boolean)
       || compactText(tags[0]?.title, 45)
       || SUBTYPES.get(a.subtype)
