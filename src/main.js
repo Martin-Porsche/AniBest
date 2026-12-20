@@ -52,7 +52,7 @@ const defaultCatalogFilters = Object.freeze({ genre: 'all', age: 'all', sort: 'p
 const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 'recommended' })
 const discovery = {
   status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
-  filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '',
+  filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '', genreScroll: 0,
 }
 const editorRequests = new WeakMap()
 
@@ -62,7 +62,14 @@ function hasCatalogFilters(filters, defaults = defaultCatalogFilters) {
 function retainDiscoverDisclosure() {
   const details = document.querySelector('.discover-view [data-catalog-filters="discover"]')
   if (details) discovery.filtersOpen = details.open
+  const genres = document.querySelector('[data-discover-genre-list]')
+  if (genres) discovery.genreScroll = genres.scrollLeft
 }
+function restoreGenreScroll() {
+  const genres = document.querySelector('[data-discover-genre-list]')
+  if (genres) genres.scrollLeft = discovery.genreScroll
+}
+const genreButton = (id) => '[data-action="discover-genre"][data-id="' + id + '"]'
 function rememberAnime(items) {
   return items.flatMap((item) => {
     try {
@@ -131,12 +138,14 @@ function catalogView(focus) {
   const inView = current.contains(focused)
   const activeAction = inView ? focused.dataset.action : ''
   const focusedFilter = inView ? focused.dataset.catalogFilter : ''
-  const target = focus || (focusedFilter && Object.hasOwn(defaultCatalogFilters, focusedFilter) ? '[data-catalog-filter="' + focusedFilter + '"]' :
+  const focusedGenre = activeAction === 'discover-genre' && catalogFilters.genre.includes(focused.dataset.id) ? focused.dataset.id : ''
+  const target = focus || (focusedGenre ? genreButton(focusedGenre) : focusedFilter && Object.hasOwn(defaultCatalogFilters, focusedFilter) ? '[data-catalog-filter="' + focusedFilter + '"]' :
     activeAction ? '[data-action="' + activeAction + '"]' : inView && focused.matches('[data-catalog-filter-toggle]') ? '[data-catalog-filter-toggle]' :
     inView && focused.matches('.catalog-attribution a') ? '.catalog-attribution a' : inView && focused.id === 'discover-title' ? '#discover-title' : '')
   const template = document.createElement('template')
   template.innerHTML = discover()
   current.replaceWith(template.content)
+  restoreGenreScroll()
   if (busy) setBusy(true)
   wireSwipe()
   if (focus || inView) {
@@ -217,6 +226,7 @@ function render() {
   document.title = tabs[view] + ' · AniBest'
   if (busy) setBusy(true)
   if (view === 'discover') {
+    restoreGenreScroll()
     wireSwipe()
     if (discovery.status === 'idle') void loadDiscoveryPage()
   }
@@ -566,11 +576,20 @@ app.addEventListener('click', async (event) => {
     return
   }
   if (action === 'retry-search') { const dialog = btn.closest('#editor'); dialog.querySelector('#title-search').focus(); return queueEditorSearch(dialog, true) }
+  if (action === 'discover-genre') {
+    if (view === 'discover' && btn.closest('[data-discover-genre-list]') && catalogFilters.genre.includes(id) && discovery.filters.genre !== id) {
+      resetDiscoveryPage({ ...discovery.filters, genre: id }, genreButton(id))
+    }
+    return
+  }
   if (action === 'reset-catalog-filters') {
     const focus = '[data-catalog-filter="genre"]'
     const picker = btn.closest('#editor')
     if (picker?.open && !editId && hasCatalogFilters(editorRequests.get(picker).filters)) updatePickerFilters(picker, { ...defaultCatalogFilters }, focus)
-    else if (view === 'discover' && btn.closest('.discover-view') && hasCatalogFilters(discovery.filters, defaultDiscoveryFilters)) resetDiscoveryPage({ ...defaultDiscoveryFilters }, focus)
+    else if (view === 'discover' && btn.closest('.discover-view') &&
+      (discovery.filters.age !== defaultDiscoveryFilters.age || discovery.filters.sort !== defaultDiscoveryFilters.sort)) {
+      resetDiscoveryPage({ ...defaultDiscoveryFilters, genre: discovery.filters.genre }, '[data-catalog-filter="age"]')
+    }
     return
   }
   if (action === 'catalog-next' || action === 'catalog-retry') return loadDiscoveryPage(action)

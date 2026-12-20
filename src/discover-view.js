@@ -1,5 +1,5 @@
 import './discover-view.css'
-import { renderCatalogFilters, renderCatalogAge } from './catalog-filters.js'
+import { renderCatalogFilters, renderCatalogAge, renderDiscoverGenres } from './catalog-filters.js'
 
 const arrowLeft = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3m0 0 4 4M3 8l4-4"/></svg>'
 const arrowRight = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10m0 0-4-4m4 4-4 4"/></svg>'
@@ -15,7 +15,8 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     hasCard ? '<p class="discover-gesture" id="discover-gesture">Tahem doleva přeskočíš, doprava uložíš.</p>' : '',
   )
   const panel = renderCatalogFilters(filters, 'discover', { open: filtersOpen })
-  const view = (body) => h('<section class="discover-view">$0$1$2</section>', intro, panel, body)
+  const genres = renderDiscoverGenres(filters?.genre)
+  const view = (body) => h('<section class="discover-view">$0$1$2$3</section>', intro, genres, panel, body)
 
   if (loading) return view('<div class="empty-state"><p role="status">Načítám knihovnu.</p></div>')
   if (isSignedIn && !remoteReady) {

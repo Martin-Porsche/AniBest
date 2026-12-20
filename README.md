@@ -7,7 +7,7 @@ Osobní anime knihovna pro mobil i počítač s vyhledáváním skutečných ani
 
 ## Filtry katalogu
 
-V **Objevovat** a při hledání titulu lze zúžit katalog podle žánru a věkového označení Kitsu (**G**, **PG**, **R**). Vedle ovladače **Filtry** je počet použitých filtrů; samotné řazení se do počtu nezapočítává. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
+V **Objevovat** vyber žánr přímo tlačítkem nad kartou; volba **Všechny** zruší omezení na jeden žánr. V **Další nastavení** zůstává věkové označení Kitsu (**G**, **PG**, **R**) a řazení. Při hledání titulu v knihovně vybíráš žánr i věk v původních Filtrech. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
 
 V **Objevovat** je výchozí řazení **Pro tebe**. Zohledňuje žánry z knihovny, stav sledování a hodnocení. Přeskočení je slabší signál a platí jen v aktuální relaci. Bez použitelné historie zůstává pořadí podle popularity Kitsu. Můžeš také vybrat nepřizpůsobené řazení podle popularity, data vydání nebo hodnocení Kitsu. Věkové a žánrové filtry platí ve všech režimech.
 

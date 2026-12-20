@@ -26,19 +26,37 @@ export function renderCatalogAge(rating) {
     ? '<span class="catalog-age-code">Kitsu: ' + rating + '</span>' : ''
 }
 
+const frontGenres = ['all', 'action', 'fantasy', 'comedy']
+const directGenres = [
+  ...frontGenres.map((id) => genres.find(([value]) => value === id)),
+  ...genres.filter(([id]) => !frontGenres.includes(id)),
+]
+
+export function renderDiscoverGenres(selectedGenre = 'all') {
+  const selected = choice(genres, selectedGenre)
+  const buttons = directGenres.map(([id, name]) =>
+    '<button class="button button-secondary catalog-genre" type="button" data-action="discover-genre" data-id="' + id
+    + '" aria-pressed="' + (selected === id) + '"' + (id === 'all' ? ' aria-label="Všechny žánry"' : '')
+    + '>' + (id === 'all' ? 'Všechny' : name) + '</button>').join('')
+  return '<div class="catalog-genres" role="group" aria-label="Žánry anime" data-discover-genre-list>' + buttons + '</div>'
+}
+
 export function renderCatalogFilters(filters = {}, scope = 'discover', options = {}) {
   const search = scope === 'search'
   const genre = choice(genres, filters?.genre)
   const age = choice(ages, filters?.age)
   const sort = choice(sorts, filters?.sort)
-  const active = Number(genre !== 'all') + Number(age !== 'all')
-  const count = active === 1 ? '1 filtr' : active === 2 ? '2 filtry' : '0 filtrů'
-  const changed = Boolean(active || (!search && sort !== 'recommended'))
-  const reset = changed
-    ? '<button class="button button-ghost catalog-filter-reset" type="button" data-action="reset-catalog-filters">Obnovit výchozí</button>' : ''
+  const active = Number(age !== 'all') + Number(search ? genre !== 'all' : sort !== 'recommended')
+  const count = search
+    ? (active === 1 ? '1 filtr' : active === 2 ? '2 filtry' : '0 filtrů')
+    : (active === 1 ? '1 změna' : active === 2 ? '2 změny' : 'Výchozí')
+  const reset = active
+    ? '<button class="button button-ghost catalog-filter-reset" type="button" data-action="reset-catalog-filters">'
+      + (search ? 'Obnovit výchozí' : 'Obnovit výchozí nastavení') + '</button>' : ''
   return '<details class="catalog-filters" data-catalog-filters="' + (search ? 'search' : 'discover') + '"' + (options?.open ? ' open' : '') + '>'
-    + '<summary class="catalog-filter-summary" data-catalog-filter-toggle><span class="catalog-filter-label">' + sliders + '<span>Filtry</span></span>'
+    + '<summary class="catalog-filter-summary" data-catalog-filter-toggle><span class="catalog-filter-label">' + sliders
+    + '<span>' + (search ? 'Filtry' : 'Další nastavení') + '</span></span>'
     + '<span class="catalog-filter-count' + (active ? ' is-active' : '') + '">' + count + '</span>' + chevron + '</summary>'
-    + '<div class="catalog-filter-controls">' + field('genre', 'Žánr', genres, genre)
+    + '<div class="catalog-filter-controls">' + (search ? field('genre', 'Žánr', genres, genre) : '')
     + field('age', 'Věkové označení Kitsu', ages, age) + (search ? '' : field('sort', 'Řazení', sorts, sort)) + '</div>' + reset + '</details>'
 }
