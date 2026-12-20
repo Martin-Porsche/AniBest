@@ -1,0 +1,105 @@
+.catalog-filters {
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.catalog-filter-summary {
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  color: var(--foreground);
+  cursor: pointer;
+  list-style: none;
+  line-height: 1.25;
+}
+
+.catalog-filter-summary::-webkit-details-marker { display: none; }
+
+.catalog-filter-label {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: 0;
+  font-weight: 650;
+}
+
+.catalog-filter-label svg,
+.catalog-filter-chevron { flex: 0 0 auto; }
+
+.catalog-filter-chevron { color: var(--muted); }
+.catalog-filters[open] .catalog-filter-chevron { transform: rotate(180deg); }
+
+.catalog-filter-count {
+  flex: 0 1 auto;
+  padding: 3px 7px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: .79rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-filter-count.is-active {
+  background: var(--surface-raised);
+  color: var(--accent);
+}
+
+.catalog-filter-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  align-items: end;
+  gap: 9px;
+  padding: 2px 12px 12px;
+}
+
+.catalog-filter-field {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+  color: var(--foreground);
+  font-size: .83rem;
+  font-weight: 620;
+}
+
+.catalog-filter-field select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 6px;
+  background: var(--canvas);
+}
+
+.catalog-filters .catalog-filter-reset {
+  margin: -4px 12px 6px;
+  padding-inline: 8px;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.catalog-title-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+}
+
+.catalog-age-code {
+  display: inline-block;
+  align-self: start;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--foreground);
+  font-size: .79rem;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .catalog-filter-summary:hover { background: var(--surface-raised); }
+}

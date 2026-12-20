@@ -5,6 +5,13 @@ Osobní anime knihovna pro mobil i počítač s vyhledáváním skutečných ani
 - **Moje anime:** najdi titul, zapiš ho jako dokoukaný, nebo změň stav, hodnocení a poznámku.
 - **Objevovat:** swipe doprava nebo Uložit přidá titul do Chci vidět. Doleva nebo Přeskočit přejde na další titul. Uložené tituly se znovu nenabídnou.
 
+## Filtry katalogu
+
+V **Objevovat** a při hledání titulu lze zúžit katalog podle žánru a věkového označení Kitsu (**G**, **PG**, **R**). Vedle ovladače **Filtry** je počet použitých filtrů; samotné řazení se do počtu nezapočítává. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
+
+V **Objevovat** lze nabídku seřadit podle popularity, data vydání nebo hodnocení uživatelů Kitsu. Řazení určuje pořadí výsledků z katalogu, nejde o osobní doporučení AniBestu.
+
+
 ## Katalog a výpadky připojení
 
 Vyhledávání a nabídky v Objevovat používají veřejný [katalog Kitsu](https://kitsu.app/). Plakáty se načítají ze serveru Kitsu. Viz [dokumentaci API Kitsu](https://hummingbird-me.github.io/api-docs/). Kitsu dostává hledaný název a parametry katalogu, ne poznámky, hodnocení ani přihlašovací údaje AniBest.

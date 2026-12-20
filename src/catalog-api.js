@@ -5,7 +5,16 @@ const QUERY_LIMIT = 80
 const TIMEOUT_MS = 5000
 const RETRY_DELAY_MS = 250
 const CATALOG_ACCENT = '#586f75'
-const ALLOWED_AGE_RATINGS = new Set(['G', 'PG', 'R'])
+export const catalogFilters = Object.freeze({
+  genre: Object.freeze(['all', 'action', 'adventure', 'comedy', 'drama', 'fantasy', 'horror', 'mystery', 'romance', 'science-fiction', 'slice-of-life', 'sports']),
+  age: Object.freeze(['all', 'G', 'PG', 'R']),
+  sort: Object.freeze(['popular', 'recent', 'rated']),
+})
+const ALLOWED_AGE_RATINGS = new Set(catalogFilters.age.slice(1))
+const SORT_KEYS = new Map([
+  ['popular', 'popularityRank'], ['recent', '-startDate'], ['rated', 'ratingRank'],
+])
+const RELEASED_STATUSES = new Set(['current', 'finished'])
 const EXCLUDED_CATEGORIES = new Set(['adult', 'ecchi', 'erotica', 'explicit-sex', 'hentai', 'pornography'])
 const SUBTYPES = new Map([['TV', 'Seriál'], ['movie', 'Film'], ['special', 'Speciál'], ['music', 'Hudební']])
 const GENRES = new Map([
@@ -104,12 +113,29 @@ async function fetchPage(url, signal) {
   }
 }
 
+function selectedFilters(input, defaultSort) {
+  return {
+    genre: catalogFilters.genre.includes(input?.genre) ? input.genre : 'all',
+    age: catalogFilters.age.includes(input?.age) ? input.age : 'all',
+    sort: catalogFilters.sort.includes(input?.sort) ? input.sort : defaultSort,
+  }
+}
+
+function providerFilters({ age, genre, sort }) {
+  const params = {}
+  if (age !== 'all') params['filter[ageRating]'] = age
+  if (genre !== 'all') params['filter[categories]'] = genre
+  if (sort) params.sort = SORT_KEYS.get(sort)
+  if (sort === 'recent') params['filter[status]'] = [...RELEASED_STATUSES].join(',')
+  return params
+}
+
 async function fetchCatalog(params, signal) {
   const url = new URL(ENDPOINT)
   url.search = new URLSearchParams({
     'filter[ageRating]': 'G,PG,R',
     'page[limit]': String(PAGE_SIZE),
-    'fields[anime]': 'ageRating,nsfw,canonicalTitle,titles,slug,posterImage,episodeCount,synopsis,subtype,categories',
+    'fields[anime]': 'ageRating,nsfw,canonicalTitle,titles,slug,posterImage,episodeCount,synopsis,subtype,categories' + (params['filter[status]'] ? ',status' : ''),
     'fields[categories]': 'title,slug',
     include: 'categories',
     ...params,
@@ -146,7 +172,7 @@ function posterUrl(value) {
   }
 }
 
-function mapAnime(payload) {
+function mapAnime(payload, filters) {
   const categorySource = Array.isArray(payload.included) ? payload.included : []
   const categories = new Map(categorySource.slice(0, PAGE_SIZE * 50)
     .filter((entry) => entry?.type === 'categories')
@@ -157,14 +183,18 @@ function mapAnime(payload) {
     const a = resource?.attributes
     if (resource?.type !== 'anime' || typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || !a) continue
     if (!ALLOWED_AGE_RATINGS.has(a.ageRating) || a.nsfw !== false) continue
+    if (filters.age !== 'all' && a.ageRating !== filters.age) continue
+    if (filters.sort === 'recent' && !RELEASED_STATUSES.has(a.status)) continue
     const related = resource.relationships?.categories?.data
     const tags = Array.isArray(related) ? related.map((category) => categories.get(category?.id)).filter(Boolean) : []
     if (tags.some(({ slug }) => EXCLUDED_CATEGORIES.has(slug))) continue
+    if (filters.genre !== 'all' && !tags.some(({ slug }) => slug === filters.genre)) continue
     const title = [a.canonicalTitle, a.titles?.en_jp, a.titles?.en, a.titles?.ja_jp]
       .map((value) => compactText(value, 160)).find(Boolean)
     if (!title) continue
 
-    const genre = tags.map(({ slug }) => GENRES.get(slug)).find(Boolean)
+    const genre = GENRES.get(filters.genre)
+      || tags.map(({ slug }) => GENRES.get(slug)).find(Boolean)
       || compactText(tags[0]?.title, 45)
       || SUBTYPES.get(a.subtype)
       || 'Anime'
@@ -181,6 +211,7 @@ function mapAnime(payload) {
         title,
         genre,
         episodes,
+        ageRating: a.ageRating,
         description: compactText(a.synopsis ?? a.description, 1000),
         poster,
         sourceUrl,
@@ -191,25 +222,26 @@ function mapAnime(payload) {
   return [...items.values()]
 }
 
-export async function searchAnime(query, { signal } = {}) {
+export async function searchAnime(query, { signal, filters } = {}) {
   ensureActive(signal)
   if (typeof query !== 'string') return []
   const words = query.replace(/[\s\p{Cc}]+/gu, ' ').trim()
   const text = Array.from(words.slice(0, QUERY_LIMIT * 2)).slice(0, QUERY_LIMIT).join('').trimEnd()
   if (Array.from(text).length < 2) return []
-  const payload = await fetchCatalog({ 'filter[text]': text, 'page[offset]': '0' }, signal)
-  return mapAnime(payload)
+  const selection = selectedFilters(filters)
+  const payload = await fetchCatalog({ ...providerFilters(selection), 'filter[text]': text, 'page[offset]': '0' }, signal)
+  return mapAnime(payload, selection)
 }
 
-export async function discoverAnime(page = 1, { signal } = {}) {
+export async function discoverAnime(page = 1, { signal, filters } = {}) {
   ensureActive(signal)
   if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) return { items: [], hasMore: false }
   const offset = (page - 1) * PAGE_SIZE
-  // Kitsu's single-key rank sort returns the populated popularity order.
-  const payload = await fetchCatalog({ sort: 'popularityRank', 'page[offset]': String(offset) }, signal)
+  const selection = selectedFilters(filters, 'popular')
+  const payload = await fetchCatalog({ ...providerFilters(selection), 'page[offset]': String(offset) }, signal)
   const count = payload.meta?.count
   const hasMore = page < MAX_PAGE && payload.data.length > 0 && (
     Number.isSafeInteger(count) ? offset + payload.data.length < count : Boolean(payload.links?.next)
   )
-  return { items: mapAnime(payload), hasMore }
+  return { items: mapAnime(payload, selection), hasMore }
 }

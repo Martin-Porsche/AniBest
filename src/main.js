@@ -5,7 +5,8 @@ import { renderLibrary } from './library-view.js'
 import { renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
 import { catalog, statuses, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry } from './domain.js'
-import { searchAnime, discoverAnime } from './catalog-api.js'
+import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
+import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
 
 const app = document.querySelector('#app')
@@ -45,16 +46,25 @@ let loginBusy = false
 
 const catalogCache = new Map()
 const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
-const discovery = { status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '' }
+const defaultCatalogFilters = Object.freeze({ genre: 'all', age: 'all', sort: 'popular' })
+const discovery = { status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '', filters: { ...defaultCatalogFilters }, filtersOpen: false }
 const editorRequests = new WeakMap()
 
+function hasCatalogFilters(filters) {
+  return Object.keys(defaultCatalogFilters).some((key) => filters[key] !== defaultCatalogFilters[key])
+}
+function retainDiscoverDisclosure() {
+  const details = document.querySelector('.discover-view [data-catalog-filters="discover"]')
+  if (details) discovery.filtersOpen = details.open
+}
 function rememberAnime(items) {
   return items.flatMap((item) => {
     try {
       const anime = normalizeCatalogAnime(item)
       if (!anime) return []
-      catalogCache.set(anime.id, anime)
-      return [anime]
+      const live = item.ageRating !== 'all' && catalogFilters.age.includes(item.ageRating) ? { ...anime, ageRating: item.ageRating } : anime
+      catalogCache.set(live.id, live)
+      return [live]
     } catch { return [] }
   })
 }
@@ -84,11 +94,11 @@ function cover(anime) {
     demoById.has(anime.id) ? 'UKÁZKA' : 'KITSU', safe(anime.title))
 }
 function liveDiscovery() { return filterDiscovery(discovery.items, entries, skipped) }
-function usesDemoDiscovery() { return discovery.status === 'error' && !liveDiscovery().length }
+function usesDemoDiscovery() { return discovery.status === 'error' && !hasCatalogFilters(discovery.filters) && !liveDiscovery().length }
 function available() { return usesDemoDiscovery() ? filterDiscovery(catalog, entries, skipped) : liveDiscovery() }
 function discover() {
   return renderDiscover({ available: available(), loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
-    catalogStatus: discovery.status, useDemo: usesDemoDiscovery(), hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, poster, safe, h })
+    catalogStatus: discovery.status, useDemo: usesDemoDiscovery(), hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, poster, safe, h })
 }
 function catalogFeedback(message) {
   const status = document.querySelector('#catalog-feedback')
@@ -98,10 +108,13 @@ function catalogView(focus) {
   if (view !== 'discover') return
   const current = document.querySelector('.discover-view')
   if (!current) return
+  retainDiscoverDisclosure()
   const focused = document.activeElement
   const inView = current.contains(focused)
   const activeAction = inView ? focused.dataset.action : ''
-  const target = focus || (activeAction ? '[data-action="' + activeAction + '"]' :
+  const focusedFilter = inView ? focused.dataset.catalogFilter : ''
+  const target = focus || (focusedFilter && Object.hasOwn(defaultCatalogFilters, focusedFilter) ? '[data-catalog-filter="' + focusedFilter + '"]' :
+    activeAction ? '[data-action="' + activeAction + '"]' : inView && focused.matches('[data-catalog-filter-toggle]') ? '[data-catalog-filter-toggle]' :
     inView && focused.matches('.catalog-attribution a') ? '.catalog-attribution a' : inView && focused.id === 'discover-title' ? '#discover-title' : '')
   const template = document.createElement('template')
   template.innerHTML = discover()
@@ -109,8 +122,9 @@ function catalogView(focus) {
   if (busy) setBusy(true)
   wireSwipe()
   if (focus || inView) {
-    const nextTitle = activeAction === 'catalog-next' || activeAction === 'catalog-retry' ? document.querySelector('#discover-title') : null
-    ;(document.querySelector(target || '.page-title') || nextTitle || document.querySelector('.page-title'))?.focus({ preventScroll: true })
+    const nextView = document.querySelector('.discover-view')
+    const nextTitle = activeAction === 'catalog-next' || activeAction === 'catalog-retry' ? nextView?.querySelector('#discover-title') : null
+    ;(nextView?.querySelector(target || '.page-title') || nextTitle || nextView?.querySelector('.page-title'))?.focus({ preventScroll: true })
   }
 }
 function cancelDiscoveryRequest() {
@@ -120,18 +134,19 @@ function cancelDiscoveryRequest() {
   discovery.pendingAction = ''
   discovery.status = discovery.page ? 'ready' : 'idle'
 }
-async function loadDiscoveryPage(trigger = '') {
+async function loadDiscoveryPage(trigger = '', focus = '') {
   if (view !== 'discover' || discovery.controller || loading || (session?.user && !remoteReady)) return
   if (!discovery.hasMore && discovery.status !== 'idle' && discovery.status !== 'error') return
   const controller = new AbortController()
   discovery.controller = controller
   discovery.pendingAction = trigger
   discovery.status = 'loading'
-  catalogView()
+  const filters = { ...discovery.filters }
+  catalogView(focus)
   catalogFeedback('Načítám tituly z Kitsu.')
   const page = discovery.page + 1
   try {
-    const result = await discoverAnime(page, { signal: controller.signal })
+    const result = await discoverAnime(page, { signal: controller.signal, filters })
     if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
     const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
     for (const anime of rememberAnime(result.items)) combined.set(anime.id, anime)
@@ -153,6 +168,16 @@ async function loadDiscoveryPage(trigger = '') {
     }
   }
 }
+function resetDiscoveryPage(filters, focus) {
+  cancelDiscoveryRequest()
+  discovery.filters = filters
+  discovery.items = []
+  discovery.page = 0
+  discovery.hasMore = true
+  discovery.status = 'idle'
+  if (loading || (session?.user && !remoteReady)) catalogView(focus)
+  else void loadDiscoveryPage('', focus)
+}
 function h(template, ...values) {
   return template.replace(/\$(\d+)/g, (_, position) => String(values[Number(position)] ?? ''))
 }
@@ -160,6 +185,7 @@ function library() {
   return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses, byId, cover, safe, h })
 }
 function render() {
+  retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
   app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', label)).join(''),
@@ -267,14 +293,15 @@ function catalogResults(dialog) {
   const retry = dialog.querySelector('[data-catalog-retry]')
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null
   if (retry.hidden === false && state.status !== 'error' && document.activeElement === retry) dialog.querySelector('#title-search').focus()
-  title.textContent = state.status === 'error' ? 'Testovací katalog (náhrada)' : 'Katalog Kitsu'
+  const showDemo = state.status === 'error' && !hasCatalogFilters(state.filters)
+  title.textContent = showDemo ? 'Testovací katalog (náhrada)' : 'Katalog Kitsu'
   retry.hidden = state.status !== 'error'
   list.setAttribute('aria-busy', String(state.status === 'loading'))
   count.textContent = state.status === 'loading' ? 'Hledám v Kitsu.' :
-    state.status === 'error' ? 'Kitsu není dostupné. Zobrazuji ukázky.' :
+    state.status === 'error' ? (showDemo ? 'Kitsu není dostupné. Zobrazuji ukázky.' : 'Kitsu není dostupné. Výsledky filtrů nelze načíst.') :
     state.status === 'ready' ? 'Počet titulů: ' + state.items.length : 'Zadej alespoň dva znaky.'
-  const examples = state.status === 'error' ? catalogSearch(catalog, search) : []
-  const found = state.status === 'error' ? (examples.length > 0 ? examples : catalog) : state.items
+  const examples = showDemo ? catalogSearch(catalog, search) : []
+  const found = showDemo ? (examples.length > 0 ? examples : catalog) : state.items
   list.innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
     h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-poster" aria-hidden="true">$1</span><span class="editor-result-copy"><strong>$2</strong><span class="editor-meta">$3</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
       safe(anime.id), poster(anime), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
@@ -289,8 +316,10 @@ function queueEditorSearch(dialog, immediate = false) {
   stopEditorSearch(dialog)
   const query = search.trim()
   const version = state.version
+  const { genre, age } = state.filters
+  const filters = { genre, age }
   state.items = []
-  state.status = query.length >= 2 ? 'loading' : 'idle'
+  state.status = [...query].length >= 2 ? 'loading' : 'idle'
   catalogResults(dialog)
   if (state.status !== 'loading') return
   state.timer = setTimeout(async () => {
@@ -299,7 +328,7 @@ function queueEditorSearch(dialog, immediate = false) {
     state.controller = controller
     const current = () => dialog.isConnected && dialog.open && !editId && version === state.version && !controller.signal.aborted
     try {
-      const items = await searchAnime(query, { signal: controller.signal })
+      const items = await searchAnime(query, { signal: controller.signal, filters })
       if (!current()) return
       state.items = rememberAnime(items)
       state.status = 'ready'
@@ -314,6 +343,15 @@ function queueEditorSearch(dialog, immediate = false) {
     }
   }, immediate ? 0 : 280)
 }
+function updatePickerFilters(dialog, filters, focus) {
+  const state = editorRequests.get(dialog)
+  const holder = dialog.querySelector('[data-editor-filters]')
+  const open = holder.querySelector('details')?.open ?? false
+  state.filters = filters
+  holder.innerHTML = renderCatalogFilters(filters, 'search', { open })
+  ;(holder.querySelector(focus) || holder.querySelector('[data-catalog-filter-toggle]'))?.focus()
+  queueEditorSearch(dialog)
+}
 function editorMetadata(anime) {
   if (anime.episodes == null) return anime.genre
   const unit = { one: 'díl', few: 'díly' }[episodePlurals.select(anime.episodes)] || 'dílů'
@@ -326,11 +364,12 @@ function editor(id = '') {
   const dialog = document.querySelector('#editor')
   dialog.dataset.mode = id ? 'edit' : 'add'
   editorDrafts.set(dialog, new Map())
-  editorRequests.set(dialog, { status: 'idle', items: [], version: 0, timer: null, controller: null })
+  const filters = { ...defaultCatalogFilters }
+  editorRequests.set(dialog, { status: 'idle', items: [], version: 0, timer: null, controller: null, filters })
   dialog.setAttribute('aria-describedby', 'editor-description')
-  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Naruto" maxlength="100" autocomplete="off"></label><div class="editor-results-heading"><h3 data-catalog-heading>Katalog Kitsu</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">Zkusit Kitsu znovu</button><p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
+  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Naruto" maxlength="100" autocomplete="off"></label><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>Katalog Kitsu</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">Zkusit Kitsu znovu</button><p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
     id ? 'Upravit záznam' : 'Zapsat anime',
-    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyhledej titul v katalogu Kitsu.')
+    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyhledej titul v katalogu Kitsu.', renderCatalogFilters(filters, 'search'))
   renderEntryFields()
   dialog.showModal()
   dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
@@ -428,6 +467,19 @@ app.addEventListener('input', (event) => {
     queueEditorSearch(event.target.closest('#editor'))
   }
 })
+app.addEventListener('change', (event) => {
+  const select = event.target
+  const field = select.dataset?.catalogFilter
+  if (!Object.hasOwn(catalogFilters, field) || !catalogFilters[field].includes(select.value)) return
+  const focus = '[data-catalog-filter="' + field + '"]'
+  const picker = select.closest('#editor')
+  if (picker?.open && !editId && field !== 'sort') {
+    const state = editorRequests.get(picker)
+    if (state.filters[field] !== select.value) updatePickerFilters(picker, { ...state.filters, [field]: select.value }, focus)
+  } else if (view === 'discover' && select.closest('.discover-view') && discovery.filters[field] !== select.value) {
+    resetDiscoveryPage({ ...discovery.filters, [field]: select.value }, focus)
+  }
+})
 app.addEventListener('click', async (event) => {
   const btn = event.target.closest('button[data-action]')
   if (!btn) return
@@ -469,6 +521,13 @@ app.addEventListener('click', async (event) => {
     return
   }
   if (action === 'retry-search') { const dialog = btn.closest('#editor'); dialog.querySelector('#title-search').focus(); return queueEditorSearch(dialog, true) }
+  if (action === 'reset-catalog-filters') {
+    const focus = '[data-catalog-filter="genre"]'
+    const picker = btn.closest('#editor')
+    if (picker?.open && !editId && hasCatalogFilters(editorRequests.get(picker).filters)) updatePickerFilters(picker, { ...defaultCatalogFilters }, focus)
+    else if (view === 'discover' && btn.closest('.discover-view') && hasCatalogFilters(discovery.filters)) resetDiscoveryPage({ ...defaultCatalogFilters }, focus)
+    return
+  }
   if (action === 'catalog-next' || action === 'catalog-retry') return loadDiscoveryPage(action)
   if (action === 'reset-skipped') { skipped.clear(); return catalogView('[data-action="skip"]') }
   if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)

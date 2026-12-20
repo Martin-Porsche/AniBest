@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { discoverAnime, searchAnime } from '../src/catalog-api.js'
+import { catalogFilters, discoverAnime, searchAnime } from '../src/catalog-api.js'
 
 function anime(id, attributes = {}, related = []) {
   return {
@@ -11,6 +11,7 @@ function anime(id, attributes = {}, related = []) {
       slug: 'naruto',
       ageRating: 'PG',
       nsfw: false,
+      status: 'finished',
       episodeCount: 220,
       synopsis: 'Nindža <b>trénuje.</b>',
       posterImage: { medium: 'https://media.kitsu.app/anime/poster_images/11/medium.jpg' },
@@ -57,6 +58,7 @@ test('search sends only a bounded Unicode title and public catalog parameters', 
     title: 'Naruto',
     genre: 'Akční',
     episodes: 220,
+    ageRating: 'PG',
     description: 'Nindža trénuje.',
     poster: 'https://media.kitsu.app/anime/poster_images/11/medium.jpg',
     sourceUrl: 'https://kitsu.app/anime/naruto',
@@ -187,4 +189,88 @@ test('cancellation while reading response JSON is propagated without retry', asy
   }))
   await assert.rejects(searchAnime('Naruto', { signal: controller.signal }), { name: 'AbortError' })
   assert.equal(mock.mock.callCount(), 1)
+})
+
+
+test('safe search applies exact genre and age but keeps title relevance by default', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url))
+    return Response.json({
+      data: [
+        anime('11', {}, ['action', 'scifi']),
+        anime('12', { ageRating: 'G' }, ['scifi']),
+        anime('13', { ageRating: 'R18' }, ['scifi']),
+        anime('14', {}, ['tag-with-similar-name']),
+        anime('15', {}, ['action']),
+        anime('16', {}, []),
+        anime('17', {}, ['scifi', 'restricted']),
+        anime('18', { nsfw: true }, ['scifi']),
+      ],
+      included: [
+        category('action', 'action', 'Action'),
+        category('scifi', 'science-fiction', 'Science Fiction'),
+        category('tag-with-similar-name', 'science-fiction-parody', 'Science Fiction Parody'),
+        category('restricted', 'erotica', 'Erotica'),
+      ],
+    })
+  })
+  const filters = Object.freeze({ genre: 'science-fiction', age: 'PG' })
+  const found = await searchAnime('Darling', { filters })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].searchParams.get('filter[categories]'), 'science-fiction')
+  assert.equal(calls[0].searchParams.get('filter[ageRating]'), 'PG')
+  assert.equal(calls[0].searchParams.get('filter[text]'), 'Darling')
+  assert.equal(calls[0].searchParams.has('sort'), false)
+  assert.deepEqual(found.map(({ id, genre, ageRating }) => [id, genre, ageRating]), [['kitsu-11', 'Sci-fi', 'PG']])
+})
+
+test('only allowlisted filter and sort values are sent to the public provider', async (t) => {
+  assert.deepEqual(catalogFilters.age, ['all', 'G', 'PG', 'R'])
+  assert.deepEqual(catalogFilters.sort, ['popular', 'recent', 'rated'])
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url))
+    return Response.json({ data: [anime('11', { ageRating: 'PG' }), anime('12', { ageRating: 'R18' })] })
+  })
+  const invalid = { genre: 'adult', age: 'R18', sort: 'ratingRank&auth=true' }
+  const found = await searchAnime('Naruto', { filters: invalid })
+  assert.deepEqual(found.map(({ id }) => id), ['kitsu-11'])
+  assert.equal(calls[0].searchParams.get('filter[ageRating]'), 'G,PG,R')
+  assert.equal(calls[0].searchParams.has('filter[categories]'), false)
+  assert.equal(calls[0].searchParams.has('sort'), false)
+  await searchAnime('Naruto', { filters: { age: 'PG', sort: 'rated' } })
+  assert.equal(calls[1].searchParams.get('sort'), 'ratingRank')
+  assert.equal(calls[1].searchParams.has('filter[status]'), false)
+  await discoverAnime(1, { filters: invalid })
+  assert.equal(calls[2].searchParams.get('sort'), 'popularityRank')
+  assert.equal(calls[2].searchParams.get('filter[ageRating]'), 'G,PG,R')
+  assert.equal(calls.length, 3)
+})
+
+test('recent discovery requests released titles, rejects leaked future records, and retains raw paging', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url))
+    return Response.json({
+      data: [
+        anime('11', { ageRating: 'R', status: 'unreleased' }, ['romance']),
+        anime('12', { ageRating: 'R', status: 'finished' }, ['romance']),
+        anime('13', { ageRating: 'PG', status: 'current' }, ['romance']),
+        anime('14', { ageRating: 'R', status: 'current' }, []),
+      ],
+      included: [category('romance', 'romance', 'Romance')],
+      meta: { count: 25 },
+    })
+  })
+  const page = await discoverAnime(2, { filters: { genre: 'romance', age: 'R', sort: 'recent' } })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].searchParams.get('sort'), '-startDate')
+  assert.equal(calls[0].searchParams.get('filter[status]'), 'current,finished')
+  assert.equal(calls[0].searchParams.get('filter[categories]'), 'romance')
+  assert.equal(calls[0].searchParams.get('filter[ageRating]'), 'R')
+  assert.equal(calls[0].searchParams.get('page[offset]'), '12')
+  assert.equal(calls[0].searchParams.get('page[limit]'), '12')
+  assert.deepEqual(page.items.map(({ id, ageRating }) => [id, ageRating]), [['kitsu-12', 'R']])
+  assert.equal(page.hasMore, true)
 })
