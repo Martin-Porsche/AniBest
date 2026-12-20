@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { discoverAnime, searchAnime } from '../src/catalog-api.js'
+
+function anime(id, attributes = {}, related = []) {
+  return {
+    id,
+    type: 'anime',
+    attributes: {
+      canonicalTitle: 'Naruto',
+      slug: 'naruto',
+      ageRating: 'PG',
+      nsfw: false,
+      episodeCount: 220,
+      synopsis: 'Nindža <b>trénuje.</b>',
+      posterImage: { medium: 'https://media.kitsu.app/anime/poster_images/11/medium.jpg' },
+      ...attributes,
+    },
+    relationships: { categories: { data: related.map((id) => ({ id, type: 'categories' })) } },
+  }
+}
+
+function category(id, slug, title) {
+  return { id, type: 'categories', attributes: { slug, title } }
+}
+
+test('search sends only a bounded Unicode title and public catalog parameters', async (t) => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    calls.push(args)
+    return Response.json({ data: [anime('11', {}, ['c1'])], included: [category('c1', 'action', 'Action')] })
+  })
+  assert.deepEqual(await searchAnime(' '), [])
+  assert.deepEqual(await searchAnime('A'), [])
+  assert.deepEqual(await searchAnime({ note: 'must not be sent' }), [])
+  assert.equal(calls.length, 0)
+  const result = await searchAnime('  Naruto　疾風伝   ' + '🙂'.repeat(100))
+  const [request, init] = calls[0]
+  const url = new URL(request)
+  assert.equal(url.origin + url.pathname, 'https://kitsu.app/api/edge/anime')
+  const query = url.searchParams.get('filter[text]')
+  assert.match(query, /^Naruto 疾風伝 🙂/)
+  assert.equal(Array.from(query).length, 80)
+  assert.deepEqual([...url.searchParams.keys()].sort(), [
+    'fields[anime]', 'fields[categories]', 'filter[ageRating]', 'filter[text]', 'include', 'page[limit]', 'page[offset]',
+  ])
+  assert.equal(url.searchParams.get('filter[ageRating]'), 'G,PG,R')
+  assert.equal(url.searchParams.get('page[limit]'), '12')
+  assert.equal(init.method, 'GET')
+  assert.equal(init.credentials, 'omit')
+  assert.equal(init.referrerPolicy, 'no-referrer')
+  assert.equal(init.redirect, 'error')
+  assert.equal(init.body, undefined)
+  assert.deepEqual(init.headers, { Accept: 'application/vnd.api+json' })
+  assert.deepEqual(result, [{
+    id: 'kitsu-11',
+    title: 'Naruto',
+    genre: 'Akční',
+    episodes: 220,
+    description: 'Nindža trénuje.',
+    poster: 'https://media.kitsu.app/anime/poster_images/11/medium.jpg',
+    sourceUrl: 'https://kitsu.app/anime/naruto',
+    accent: '#586f75',
+  }])
+})
+
+test('filters restricted or malformed catalog records before exposing any poster', async (t) => {
+  const mock = [
+    anime('11', { posterImage: { medium: 'https://media.kitsu.app.evil.test/anime.jpg', small: 'https://media.kitsu.app/good.jpeg' }, episodeCount: null }),
+    anime('12', { ageRating: 'R18' }),
+    anime('13', { ageRating: 'R', nsfw: true }),
+    anime('14', { ageRating: null }),
+    anime('17', { nsfw: null }),
+    anime('18', { nsfw: undefined }),
+    anime('15', { ageRating: 'R' }, ['c1']),
+    anime('16', { ageRating: 'G', posterImage: {
+      medium: 'http://media.kitsu.app/poster.jpg',
+      small: 'https://user:pass@media.kitsu.app/poster.jpg',
+      large: 'https://media.kitsu.app/poster.svg',
+      original: 'https://media.kitsu.app/fake.svg/poster.png',
+      tiny: 'https://media.kitsu.app/encoded%2esvg/poster.jpg',
+    }, slug: '//other.example', episodeCount: -1 }),
+    anime('16', { canonicalTitle: 'Duplicate' }),
+    anime('bogus'),
+    { ...anime('20'), type: 'manga' },
+  ]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: mock, included: [category('c1', 'hentai', 'Hentai')],
+  }))
+  const items = await searchAnime('Naruto')
+  assert.deepEqual(items.map(({ id }) => id), ['kitsu-11', 'kitsu-16'])
+  assert.equal(items[0].poster, 'https://media.kitsu.app/good.jpeg')
+  assert.equal(items[0].episodes, null)
+  assert.equal(items[1].poster, null)
+  assert.equal(items[1].sourceUrl, null)
+  assert.equal(items[1].episodes, null)
+})
+
+test('discovery builds bounded Kitsu offsets and uses unfiltered counts for pagination', async (t) => {
+  const urls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const parsed = new URL(url)
+    urls.push(parsed)
+    const offset = Number(parsed.searchParams.get('page[offset]'))
+    return Response.json({
+      data: offset === 12 ? [anime('12', { ageRating: 'R18' })] : [anime('14')],
+      meta: { count: 25 },
+      links: { next: 'https://not-kitsu.test/never-fetch-this' },
+    })
+  })
+  assert.deepEqual(await discoverAnime(0), { items: [], hasMore: false })
+  assert.deepEqual(await discoverAnime(1001), { items: [], hasMore: false })
+  assert.deepEqual(await discoverAnime(2), { items: [], hasMore: true })
+  const last = await discoverAnime(3)
+  assert.equal(last.items[0].id, 'kitsu-14')
+  assert.equal(last.hasMore, false)
+  assert.equal(urls.length, 2)
+  assert.deepEqual(urls.map((url) => url.searchParams.get('page[offset]')), ['12', '24'])
+  assert.ok(urls.every((url) => url.hostname === 'kitsu.app' && url.searchParams.get('sort') === 'popularityRank'))
+})
+
+test('temporary errors get one automatic retry; rate limits with long waits do not', async (t) => {
+  let attempt = 0
+  const mock = t.mock.method(globalThis, 'fetch', async () => {
+    return ++attempt === 1 ? new Response(null, { status: 503 }) : Response.json({ data: [anime('11')] })
+  })
+  assert.equal((await searchAnime('Naruto')).length, 1)
+  assert.equal(mock.mock.callCount(), 2)
+  mock.mock.mockImplementation(async () => new Response(null, { status: 429, headers: { 'Retry-After': '60' } }))
+  await assert.rejects(searchAnime('Naruto'), /katalog Kitsu teď není dostupný/i)
+  assert.equal(mock.mock.callCount(), 3)
+})
+
+test('failed requests stop after one retry and invalid JSON is an error', async (t) => {
+  const mock = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('network down') })
+  await assert.rejects(searchAnime('Naruto'), /nepodařilo připojit/)
+  assert.equal(mock.mock.callCount(), 2)
+  mock.mock.mockImplementation(async () => new Response('not json'))
+  await assert.rejects(searchAnime('Naruto'), /nečitelný katalog/)
+  assert.equal(mock.mock.callCount(), 3)
+})
+
+test('aborted searches cancel the request and do not retry', async (t) => {
+  const mock = t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  const controller = new AbortController()
+  const result = searchAnime('Naruto', { signal: controller.signal })
+  controller.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  await assert.rejects(discoverAnime(1, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(mock.mock.callCount(), 1)
+})
+
+test('a stalled request has a bounded timeout without a second attempt', async (t) => {
+  const nativeTimeout = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback, limit, ...args) => {
+    if (limit === 5000) return nativeTimeout(callback, 0, ...args)
+    return nativeTimeout(callback, limit, ...args)
+  })
+  const mock = t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  await assert.rejects(discoverAnime(), /Kitsu se neozvalo včas/)
+  assert.equal(mock.mock.callCount(), 1)
+})
+
+
+test('cancellation while waiting for a retry prevents the second request', async (t) => {
+  const controller = new AbortController()
+  const mock = t.mock.method(globalThis, 'fetch', async () => {
+    setTimeout(() => controller.abort(), 0)
+    return new Response(null, { status: 503 })
+  })
+  await assert.rejects(searchAnime('Naruto', { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(mock.mock.callCount(), 1)
+})
+
+test('cancellation while reading response JSON is propagated without retry', async (t) => {
+  const controller = new AbortController()
+  const mock = t.mock.method(globalThis, 'fetch', async (_, { signal }) => ({
+    ok: true,
+    json: () => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      controller.abort()
+    }),
+  }))
+  await assert.rejects(searchAnime('Naruto', { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(mock.mock.callCount(), 1)
+})

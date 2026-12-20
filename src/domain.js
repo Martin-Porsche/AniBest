@@ -98,6 +98,48 @@ export function catalogSearch(items, query = "") {
   });
 }
 
+const catalogId = /^kitsu-[1-9][0-9]{0,15}$/;
+const posterPattern = /^https:\/\/media\.kitsu\.app\/[a-z0-9_./-]+\.(?:avif|gif|jpe?g|png|webp)(?:\?[0-9]{1,20})?$/i;
+const sourcePattern = /^https:\/\/kitsu\.app\/anime\/[a-z0-9][a-z0-9-]{0,159}\/?$/i;
+
+function catalogText(value, limit) {
+  if (typeof value !== "string") return "";
+  const text = value.slice(0, limit * 4).replace(/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]+/gu, " ").replace(/\s+/g, " ").trim();
+  return [...text].slice(0, limit).join("").trimEnd();
+}
+
+function catalogUrl(value, pattern, limit) {
+  if (typeof value !== "string" || value.length > limit + 32) return null;
+  const text = value.trim();
+  if (text.length > limit || !pattern.test(text)) return null;
+  try {
+    return new URL(text).href;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeCatalogAnime(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const id = typeof input.id === "string" ? input.id.trim() : "";
+  const title = catalogText(input.title, 160);
+  if (!catalogId.test(id) || !title) return null;
+
+  const episodes = Number.isInteger(input.episodes) && input.episodes >= 1 && input.episodes <= 9999
+    ? input.episodes : null;
+  const sourceUrl = catalogUrl(input.sourceUrl, sourcePattern, 260);
+  return {
+    id,
+    title,
+    genre: catalogText(input.genre, 100),
+    episodes,
+    description: catalogText(input.description, 1400),
+    poster: catalogUrl(input.poster, posterPattern, 500),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    accent: "#586f75",
+  };
+}
+
 export function normalizeEntry(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new TypeError("Chybí údaje o anime.");
@@ -132,5 +174,8 @@ export function normalizeEntry(input) {
     throw new RangeError("Poznámka může mít nejvýše 1 000 znaků.");
   }
 
-  return { anime_id: anime_id.trim(), status, rating: normalizedRating, note: normalizedNote };
+  const entry = { anime_id: anime_id.trim(), status, rating: normalizedRating, note: normalizedNote };
+  const anime = normalizeCatalogAnime(input.anime);
+  if (anime?.id === entry.anime_id) entry.anime = anime;
+  return entry;
 }

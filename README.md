@@ -1,9 +1,15 @@
 # AniBest
 
-První verze osobní anime knihovny pro mobil i počítač. Ukázkový katalog je součástí aplikace, nejde o živý katalog.
+Osobní anime knihovna pro mobil i počítač s vyhledáváním skutečných anime a plakátů ve veřejném katalogu Kitsu.
 
 - **Moje anime:** najdi titul, zapiš ho jako dokoukaný, nebo změň stav, hodnocení a poznámku.
 - **Objevovat:** swipe doprava nebo Uložit přidá titul do Chci vidět. Doleva nebo Přeskočit přejde na další titul. Uložené tituly se znovu nenabídnou.
+
+## Katalog a výpadky připojení
+
+Vyhledávání a nabídky v Objevovat používají veřejný [katalog Kitsu](https://kitsu.app/). Plakáty se načítají ze serveru Kitsu. Viz [dokumentaci API Kitsu](https://hummingbird-me.github.io/api-docs/). Kitsu dostává hledaný název a parametry katalogu, ne poznámky, hodnocení ani přihlašovací údaje AniBest.
+
+Při výpadku Kitsu jsou k dispozici ukázkové tituly. S uloženým titulem zůstávají jeho základní údaje, takže knihovna nemusí znovu kontaktovat Kitsu, aby je zobrazila. Dříve uložené místní záznamy jsou dostupné i bez něj. K načtení knihovny účtu je potřeba Supabase a plakáty bez připojení nemusejí být dostupné.
 
 ## Rozběhnutí na počítači
 
@@ -19,9 +25,9 @@ Ověření: `npm test` a `npm run build`.
 
 ## Zapnutí účtu a synchronizace
 
-1. Připrav pro AniBest samostatný Supabase projekt a aplikuj soubor `supabase/migrations/202612200001_watchlist.sql`. Identifikátor anime je stabilní slug z testovacího katalogu; každý přihlášený má přístup jen ke svým řádkům.
+1. Připrav pro AniBest samostatný Supabase projekt a aplikuj soubor `supabase/migrations/202612200001_watchlist.sql`. Potom aplikuj `supabase/migrations/202612200002_catalog_snapshot.sql`, který přidává ukládání údajů o titulech z Kitsu. Pokud už první migrace proběhla, použij jen druhou. Každý přihlášený má přístup jen ke svým řádkům.
 2. Zkopíruj `.env.example` do `.env.local` a nastav `VITE_SUPABASE_URL` a `VITE_SUPABASE_PUBLISHABLE_KEY` (veřejný klíč určený do prohlížeče). Nikdy nepoužívej tajný nebo service-role klíč. V hostingu nastav tyto hodnoty při sestavení.
 3. V Supabase Auth zapni přihlášení e-mailem a nastav adresu webu a přesné povolené návratové adresy, například `http://localhost:5173/` pro vývoj. Na druhém zařízení otevři stejnou veřejně dostupnou adresu, ne localhost. Viz [přihlašovací odkazy](https://supabase.com/docs/reference/javascript/auth-signinwithotp) a [návratové adresy](https://supabase.com/docs/guides/auth/redirect-urls).
 4. Na mobilu se přihlas odkazem z e-mailu a ulož anime. Na PC se přihlas stejným e-mailem, ověř stejný záznam, pak změň jeho stav a po přepnutí zpět nebo obnovení ho zkontroluj na mobilu.
 
-`npm run build` připraví statický web v `dist/`. Živý katalog, doporučovací algoritmus a import existujících seznamů zatím nejsou součástí.
+`npm run build` připraví statický web v `dist/`. Vlastní doporučovací algoritmus a import existujících seznamů zatím nejsou součástí.

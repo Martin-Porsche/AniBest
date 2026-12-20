@@ -1,16 +1,17 @@
 import './styles.css'
 import './editor.css'
+import './catalog-posters.css'
 import { renderLibrary } from './library-view.js'
 import { renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
-import { catalog, statuses, catalogSearch, filterDiscovery, normalizeEntry } from './domain.js'
+import { catalog, statuses, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry } from './domain.js'
+import { searchAnime, discoverAnime } from './catalog-api.js'
 import { sync } from './sync.js'
 
 const app = document.querySelector('#app')
 const guestKey = 'anibest:demo:v1'
 const tabs = { library: 'Moje anime', discover: 'Objevovat' }
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const byId = (id) => catalog.find((anime) => anime.id === id)
 const show = (msg, error = false) => {
   const box = document.querySelector('#feedback')
   if (box) {
@@ -42,9 +43,115 @@ let redrawAfterDialog = false
 let remoteReady = false
 let loginBusy = false
 
+const catalogCache = new Map()
+const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
+const discovery = { status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '' }
+const editorRequests = new WeakMap()
+
+function rememberAnime(items) {
+  return items.flatMap((item) => {
+    try {
+      const anime = normalizeCatalogAnime(item)
+      if (!anime) return []
+      catalogCache.set(anime.id, anime)
+      return [anime]
+    } catch { return [] }
+  })
+}
+function savedAnime(id, snapshot) {
+  if (snapshot?.id === id) return snapshot
+  const persisted = entries.find((entry) => entry.anime_id === id)?.anime
+  return persisted?.id === id ? persisted : catalogCache.get(id)
+}
+function byId(id, snapshot) {
+  const known = savedAnime(id, snapshot) || demoById.get(id)
+  if (known) return known
+  if (typeof id === 'string' && /^kitsu-[0-9]+$/.test(id) && entries.some((entry) => entry.anime_id === id)) {
+    return { id, title: 'Anime z Kitsu (#' + id.slice(6) + ')', genre: 'Podrobnosti nejsou dostupné', accent: '#586f75' }
+  }
+}
+function poster(anime, eager = false) {
+  let url
+  try { url = new URL(anime.poster) } catch { return '' }
+  if (url.protocol !== 'https:' || url.hostname !== 'media.kitsu.app' || url.username || url.password || url.port) return ''
+  return h('<img class="catalog-poster" src="$0" alt="" width="140" height="200" decoding="async" loading="$1" draggable="false" referrerpolicy="no-referrer">', safe(url.href), eager ? 'eager' : 'lazy')
+}
 function cover(anime) {
   const color = /^#[0-9a-f]{6}$/i.test(anime.accent || '') ? anime.accent : '#586f75'
-  return h('<div class="anime-cover" style="--cover:$0" aria-hidden="true"><span>ANIBEST / $1</span><strong>$2</strong></div>', color, String(catalog.indexOf(anime) + 1).padStart(2, '0'), safe(anime.title))
+  const picture = poster(anime)
+  if (picture) return h('<div class="anime-cover catalog-cover" style="--cover:$0" aria-hidden="true">$1</div>', color, picture)
+  return h('<div class="anime-cover" style="--cover:$0" aria-hidden="true"><span>$1</span><strong>$2</strong></div>', color,
+    demoById.has(anime.id) ? 'UKÁZKA' : 'KITSU', safe(anime.title))
+}
+function liveDiscovery() { return filterDiscovery(discovery.items, entries, skipped) }
+function usesDemoDiscovery() { return discovery.status === 'error' && !liveDiscovery().length }
+function available() { return usesDemoDiscovery() ? filterDiscovery(catalog, entries, skipped) : liveDiscovery() }
+function discover() {
+  return renderDiscover({ available: available(), loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
+    catalogStatus: discovery.status, useDemo: usesDemoDiscovery(), hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, poster, safe, h })
+}
+function catalogFeedback(message) {
+  const status = document.querySelector('#catalog-feedback')
+  if (status) status.textContent = message
+}
+function catalogView(focus) {
+  if (view !== 'discover') return
+  const current = document.querySelector('.discover-view')
+  if (!current) return
+  const focused = document.activeElement
+  const inView = current.contains(focused)
+  const activeAction = inView ? focused.dataset.action : ''
+  const target = focus || (activeAction ? '[data-action="' + activeAction + '"]' :
+    inView && focused.matches('.catalog-attribution a') ? '.catalog-attribution a' : inView && focused.id === 'discover-title' ? '#discover-title' : '')
+  const template = document.createElement('template')
+  template.innerHTML = discover()
+  current.replaceWith(template.content)
+  if (busy) setBusy(true)
+  wireSwipe()
+  if (focus || inView) {
+    const nextTitle = activeAction === 'catalog-next' || activeAction === 'catalog-retry' ? document.querySelector('#discover-title') : null
+    ;(document.querySelector(target || '.page-title') || nextTitle || document.querySelector('.page-title'))?.focus({ preventScroll: true })
+  }
+}
+function cancelDiscoveryRequest() {
+  if (!discovery.controller) return
+  discovery.controller.abort()
+  discovery.controller = null
+  discovery.pendingAction = ''
+  discovery.status = discovery.page ? 'ready' : 'idle'
+}
+async function loadDiscoveryPage(trigger = '') {
+  if (view !== 'discover' || discovery.controller || loading || (session?.user && !remoteReady)) return
+  if (!discovery.hasMore && discovery.status !== 'idle' && discovery.status !== 'error') return
+  const controller = new AbortController()
+  discovery.controller = controller
+  discovery.pendingAction = trigger
+  discovery.status = 'loading'
+  catalogView()
+  catalogFeedback('Načítám tituly z Kitsu.')
+  const page = discovery.page + 1
+  try {
+    const result = await discoverAnime(page, { signal: controller.signal })
+    if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
+    const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
+    for (const anime of rememberAnime(result.items)) combined.set(anime.id, anime)
+    discovery.items = [...combined.values()]
+    discovery.page = page
+    discovery.hasMore = Boolean(result.hasMore)
+    discovery.status = 'ready'
+  } catch {
+    if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
+    discovery.status = 'error'
+  } finally {
+    if (discovery.controller === controller) {
+      discovery.controller = null
+      discovery.pendingAction = ''
+      catalogView()
+      catalogFeedback(discovery.status === 'error' ? 'Kitsu není dostupné.' :
+        available().length ? 'Tituly z Kitsu jsou načtené.' :
+        discovery.hasMore ? 'Tato várka nemá vhodné tituly.' : 'V nabídce už další anime není.')
+    }
+  }
 }
 function h(template, ...values) {
   return template.replace(/\$(\d+)/g, (_, position) => String(values[Number(position)] ?? ''))
@@ -52,18 +159,18 @@ function h(template, ...values) {
 function library() {
   return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses, byId, cover, safe, h })
 }
-function available() { return filterDiscovery(catalog, entries, skipped) }
-function discover() {
-  return renderDiscover({ available: available(), loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size, cover, safe, h })
-}
 function render() {
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+  stopEditorSearch(document.querySelector('#editor'))
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', label)).join(''),
     session?.user ? 'Účet' : sync.configured ? 'Přihlásit se' : 'Místní demo',
     view === 'library' ? library() : discover(), brandMark)
   document.title = tabs[view] + ' · AniBest'
   if (busy) setBusy(true)
-  if (view === 'discover') wireSwipe()
+  if (view === 'discover') {
+    wireSwipe()
+    if (discovery.status === 'idle') void loadDiscoveryPage()
+  }
 }
 function rerender(focus) {
   render()
@@ -112,7 +219,7 @@ async function refresh(full = false) {
   try {
     const next = await sync.load(userId)
     if (ticket !== loadVersion) return
-    const checked = next.map(normalizeEntry).filter((entry) => byId(entry.anime_id))
+    const checked = next.map(normalizeEntry)
     const changed = !remoteReady || JSON.stringify(checked) !== JSON.stringify(entries)
     entries = checked
     remoteReady = true
@@ -144,7 +251,71 @@ function setSession(next) {
 }
 const episodePlurals = new Intl.PluralRules('cs')
 const editorDrafts = new WeakMap()
+function stopEditorSearch(dialog) {
+  const state = dialog && editorRequests.get(dialog)
+  if (!state) return
+  clearTimeout(state.timer)
+  state.controller?.abort()
+  state.controller = null
+  ++state.version
+}
+function catalogResults(dialog) {
+  const state = editorRequests.get(dialog)
+  const count = dialog.querySelector('[data-result-count]')
+  const list = dialog.querySelector('[data-entry-results]')
+  const title = dialog.querySelector('[data-catalog-heading]')
+  const retry = dialog.querySelector('[data-catalog-retry]')
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null
+  if (retry.hidden === false && state.status !== 'error' && document.activeElement === retry) dialog.querySelector('#title-search').focus()
+  title.textContent = state.status === 'error' ? 'Testovací katalog (náhrada)' : 'Katalog Kitsu'
+  retry.hidden = state.status !== 'error'
+  list.setAttribute('aria-busy', String(state.status === 'loading'))
+  count.textContent = state.status === 'loading' ? 'Hledám v Kitsu.' :
+    state.status === 'error' ? 'Kitsu není dostupné. Zobrazuji ukázky.' :
+    state.status === 'ready' ? 'Počet titulů: ' + state.items.length : 'Zadej alespoň dva znaky.'
+  const examples = state.status === 'error' ? catalogSearch(catalog, search) : []
+  const found = state.status === 'error' ? (examples.length > 0 ? examples : catalog) : state.items
+  list.innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
+    h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-poster" aria-hidden="true">$1</span><span class="editor-result-copy"><strong>$2</strong><span class="editor-meta">$3</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
+      safe(anime.id), poster(anime), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
+    state.status === 'ready' ? '<div class="editor-no-results"><p>Kitsu nenašlo žádný odpovídající titul.</p><button type="button" class="button button-ghost" data-action="clear-title-search">Vymazat hledání</button></div>' : ''
+  if (focused) {
+    const replacement = [...list.querySelectorAll('[data-id]')].find((item) => item.dataset.id === focused)
+    ;(replacement || dialog.querySelector('#title-search'))?.focus()
+  }
+}
+function queueEditorSearch(dialog, immediate = false) {
+  const state = editorRequests.get(dialog)
+  stopEditorSearch(dialog)
+  const query = search.trim()
+  const version = state.version
+  state.items = []
+  state.status = query.length >= 2 ? 'loading' : 'idle'
+  catalogResults(dialog)
+  if (state.status !== 'loading') return
+  state.timer = setTimeout(async () => {
+    if (!dialog.isConnected || !dialog.open || editId || version !== state.version) return
+    const controller = new AbortController()
+    state.controller = controller
+    const current = () => dialog.isConnected && dialog.open && !editId && version === state.version && !controller.signal.aborted
+    try {
+      const items = await searchAnime(query, { signal: controller.signal })
+      if (!current()) return
+      state.items = rememberAnime(items)
+      state.status = 'ready'
+    } catch {
+      if (!current()) return
+      state.status = 'error'
+    } finally {
+      if (current()) {
+        state.controller = null
+        catalogResults(dialog)
+      }
+    }
+  }, immediate ? 0 : 280)
+}
 function editorMetadata(anime) {
+  if (anime.episodes == null) return anime.genre
   const unit = { one: 'díl', few: 'díly' }[episodePlurals.select(anime.episodes)] || 'dílů'
   return `${anime.genre} · ${anime.episodes} ${unit}`
 }
@@ -155,10 +326,11 @@ function editor(id = '') {
   const dialog = document.querySelector('#editor')
   dialog.dataset.mode = id ? 'edit' : 'add'
   editorDrafts.set(dialog, new Map())
+  editorRequests.set(dialog, { status: 'idle', items: [], version: 0, timer: null, controller: null })
   dialog.setAttribute('aria-describedby', 'editor-description')
-  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Šesté nebe" autocomplete="off"></label><div class="editor-results-heading"><h3>Katalog</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
+  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Naruto" maxlength="100" autocomplete="off"></label><div class="editor-results-heading"><h3 data-catalog-heading>Katalog Kitsu</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">Zkusit Kitsu znovu</button><p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
     id ? 'Upravit záznam' : 'Zapsat anime',
-    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyber titul z testovacího katalogu.')
+    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyhledej titul v katalogu Kitsu.')
   renderEntryFields()
   dialog.showModal()
   dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
@@ -172,13 +344,8 @@ function renderEntryFields() {
   if (!editId) {
     catalogPane.hidden = false
     form.hidden = true
-    description.textContent = 'Vyber titul z testovacího katalogu.'
-    const found = catalogSearch(catalog, search)
-    dialog.querySelector('[data-result-count]').textContent = 'Počet titulů: ' + found.length
-    dialog.querySelector('[data-entry-results]').innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
-      h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-result-copy"><strong>$1</strong><span class="editor-meta">$2</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
-        safe(anime.id), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
-      '<div class="editor-no-results"><p>V katalogu není žádný odpovídající titul.</p><button type="button" class="button button-ghost" data-action="clear-title-search">Vymazat hledání</button></div>'
+    description.textContent = 'Vyhledej titul v katalogu Kitsu.'
+    catalogResults(dialog)
     return
   }
   const anime = byId(editId)
@@ -208,12 +375,18 @@ function account() {
   dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">Zavřít</button><div class="account-box"><h2 id="account-title">$0</h2>$1<p role="status" data-account-message></p></div>', sync.configured ? 'Účet AniBest' : 'Místní demo', content)
   dialog.showModal()
 }
-async function discoveryAction(action) {
+async function discoveryAction(action, id) {
   const anime = available()[0]
-  if (!anime || busy || (session?.user && !remoteReady)) return
-  if (action === 'skip') { skipped.add(anime.id); rerender('[data-action="skip"]'); return }
-  if (await mutate(normalizeEntry({anime_id: anime.id, status:'planned', rating:null, note:''}))) {
-    rerender('[data-action="save-discovery"]')
+  if (!anime || anime.id !== id || busy || (session?.user && !remoteReady)) return
+  if (action === 'skip') {
+    skipped.add(anime.id)
+    catalogView('[data-action="skip"]')
+    if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+    return
+  }
+  if (await mutate(normalizeEntry({anime_id: anime.id, anime: savedAnime(anime.id), status:'planned', rating:null, note:''}))) {
+    catalogView('[data-action="save-discovery"]')
+    if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
     show(anime.title + ' je v „Chci vidět“.')
   }
 }
@@ -223,7 +396,7 @@ function wireSwipe() {
   let start
   card.addEventListener('pointerdown', (event) => {
     if (busy || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
-    start = {id:event.pointerId, x:event.clientX, y:event.clientY}
+    start = {id:event.pointerId, animeId:card.dataset.animeId, x:event.clientX, y:event.clientY}
     card.setPointerCapture(event.pointerId)
   })
   card.addEventListener('pointermove', (event) => {
@@ -235,17 +408,25 @@ function wireSwipe() {
     if (!start || start.id !== event.pointerId) return
     const dx = event.clientX - start.x
     const dy = event.clientY - start.y
+    const animeId = start.animeId
     start = null
     card.style.transform = ''
-    if (event.type === 'pointerup' && Math.abs(dx) >= 55 && Math.abs(dx) >= Math.abs(dy) * 1.3) void discoveryAction(dx > 0 ? 'save' : 'skip')
+    if (event.type === 'pointerup' && Math.abs(dx) >= 55 && Math.abs(dx) >= Math.abs(dy) * 1.3) void discoveryAction(dx > 0 ? 'save' : 'skip', animeId)
   }
   for (const event of ['pointerup','pointercancel','lostpointercapture']) card.addEventListener(event,end)
 }
-app.addEventListener('close', () => {
+app.addEventListener('error', (event) => {
+  if (event.target.matches?.('img.catalog-poster')) event.target.hidden = true
+}, true)
+app.addEventListener('close', (event) => {
+  if (event.target.id === 'editor') stopEditorSearch(event.target)
   if (redrawAfterDialog) { redrawAfterDialog = false; rerender('.page-title') }
 }, true)
 app.addEventListener('input', (event) => {
-  if (event.target.id === 'title-search' && !editId) { search = event.target.value; renderEntryFields() }
+  if (event.target.id === 'title-search' && !editId) {
+    search = event.target.value
+    queueEditorSearch(event.target.closest('#editor'))
+  }
 })
 app.addEventListener('click', async (event) => {
   const btn = event.target.closest('button[data-action]')
@@ -266,6 +447,7 @@ app.addEventListener('click', async (event) => {
     return editor(id)
   }
   if (action === 'pick' && byId(id)) {
+    stopEditorSearch(btn.closest('#editor'))
     editId = id
     renderEntryFields()
     document.querySelector('#editor-selected-title')?.focus()
@@ -282,11 +464,14 @@ app.addEventListener('click', async (event) => {
     const input = dialog.querySelector('#title-search')
     if (action === 'clear-title-search') { search = ''; input.value = '' }
     renderEntryFields()
+    if (action === 'clear-title-search' || editorRequests.get(dialog).status === 'loading') queueEditorSearch(dialog)
     input.focus()
     return
   }
-  if (action === 'reset-skipped') { skipped.clear(); return rerender('[data-action="skip"]') }
-  if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save')
+  if (action === 'retry-search') { const dialog = btn.closest('#editor'); dialog.querySelector('#title-search').focus(); return queueEditorSearch(dialog, true) }
+  if (action === 'catalog-next' || action === 'catalog-retry') return loadDiscoveryPage(action)
+  if (action === 'reset-skipped') { skipped.clear(); return catalogView('[data-action="skip"]') }
+  if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)
   if (action === 'remove' && !busy && confirm('Odebrat anime i tvoji poznámku z knihovny?')) {
     if (await mutate(null,editId)) { rerender('.page-title'); show('Anime je odebrané.') }
   }
@@ -305,7 +490,7 @@ app.addEventListener('submit', async (event) => {
   if (form.id === 'entry-form' && editId) {
     const data = new FormData(form)
     let entry
-    try { entry = normalizeEntry({anime_id:editId,status:data.get('status'),rating:data.get('rating'),note:data.get('note')}) }
+    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note:data.get('note')}) }
     catch (error) { form.querySelector('[data-edit-message]').textContent = error.message; return }
     if (await mutate(entry)) { filter = 'all'; rerender('.page-title'); show('Záznam je uložený.') }
   }
@@ -343,7 +528,10 @@ window.addEventListener('storage', (event) => {
 })
 window.addEventListener('hashchange', () => {
   const next = location.hash === '#discover' ? 'discover' : 'library'
-  if (next !== view) { route(); rerender('.page-title') }
+  if (next !== view) {
+    if (next !== 'discover') cancelDiscoveryRequest()
+    route(); rerender('.page-title')
+  }
 })
 route()
 render()

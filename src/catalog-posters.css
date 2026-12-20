@@ -1,0 +1,61 @@
+.catalog-attribution { color: var(--muted); font-size: .79rem; }
+.catalog-attribution a { color: var(--foreground); text-decoration: underline; text-underline-offset: .18em; }
+#editor .catalog-attribution { justify-self: start; }
+
+.catalog-cover, .editor-poster, .catalog-discovery-art { position: relative; overflow: hidden; }
+.catalog-poster {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: center;
+  pointer-events: none;
+}
+
+#editor .editor-result:has(.editor-poster) { grid-template-columns: 35px minmax(0, 1fr) auto; gap: 9px; }
+.editor-poster {
+  display: block;
+  inline-size: 35px;
+  aspect-ratio: 7 / 10;
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.discover-view .discover-card.has-catalog-poster { grid-template-columns: minmax(5rem, .34fr) minmax(0, 1fr); }
+.discover-view .catalog-discovery-art {
+  min-block-size: clamp(125px, 30vw, 188px);
+  border-block-end: 0;
+  border-inline-end: 1px solid var(--line);
+}
+.catalog-discovery-art .catalog-poster { object-fit: contain; padding: 5px; }
+.catalog-discovery-art:has(img:not([hidden])) .discover-emblem { visibility: hidden; }
+.discover-view .discover-description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.catalog-notice, .catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
+.catalog-notice p { color: var(--muted); font-size: .86rem; }
+.discover-view button[aria-disabled="true"] { opacity: .63; cursor: progress; }
+@media (min-width: 42rem) {
+  .discover-view .discover-card.has-catalog-poster { grid-template-columns: minmax(9rem, .34fr) minmax(0, 1fr); }
+  .discover-view .discover-description { -webkit-line-clamp: 5; }
+}
+
+.catalog-sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.catalog-synopsis summary {
+  min-block-size: 44px;
+  padding-block: 10px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.catalog-synopsis p { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }

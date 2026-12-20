@@ -3,10 +3,12 @@ import './library-view.css'
 export function renderLibrary(ctx) {
   const { entries, filter, loading, remoteReady, isSignedIn, statuses, byId, cover, safe, h } = ctx
   const unavailable = isSignedIn && !remoteReady
+  const attribution = entries.some((entry) => entry.anime_id.startsWith('kitsu-'))
+    ? '<p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p>' : ''
   const add = !loading && !unavailable
     ? '<button type="button" class="button button-primary library-add" data-action="add"><span aria-hidden="true">+</span> Zapsat anime</button>'
     : ''
-  const header = h('<header class="section-header library-header"><div><h1 class="page-title" tabindex="-1">Moje anime</h1><p class="page-description">Co sleduješ, co máš v plánu a co už máš za sebou.</p></div>$0</header>', add)
+  const header = h('<header class="section-header library-header"><div><h1 class="page-title" tabindex="-1">Moje anime</h1><p class="page-description">Co sleduješ, co máš v plánu a co už máš za sebou.</p>$0</div>$1</header>', attribution, add)
 
   if (loading) {
     return header + '<section class="empty-state library-empty"><p role="status">Načítám knihovnu…</p></section>'
@@ -16,7 +18,7 @@ export function renderLibrary(ctx) {
   }
 
   const records = entries.flatMap((entry) => {
-    const anime = byId(entry.anime_id)
+    const anime = byId(entry.anime_id, entry.anime)
     return anime ? [{ entry, anime }] : []
   })
   const counts = new Map()
