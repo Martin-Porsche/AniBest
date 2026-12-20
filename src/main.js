@@ -8,6 +8,7 @@ import { catalog, statuses, catalogSearch, filterDiscovery, normalizeCatalogAnim
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
+import { rankRecommendations } from './recommendations.js'
 
 const app = document.querySelector('#app')
 const guestKey = 'anibest:demo:v1'
@@ -35,7 +36,8 @@ let view = 'library'
 let filter = 'all'
 let editId = ''
 let search = ''
-let skipped = new Set()
+const skipped = new Map()
+const recentDecisions = []
 let loading = false
 let busy = false
 let loadVersion = 0
@@ -47,11 +49,15 @@ let loginBusy = false
 const catalogCache = new Map()
 const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
 const defaultCatalogFilters = Object.freeze({ genre: 'all', age: 'all', sort: 'popular' })
-const discovery = { status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '', filters: { ...defaultCatalogFilters }, filtersOpen: false }
+const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 'recommended' })
+const discovery = {
+  status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
+  filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '',
+}
 const editorRequests = new WeakMap()
 
-function hasCatalogFilters(filters) {
-  return Object.keys(defaultCatalogFilters).some((key) => filters[key] !== defaultCatalogFilters[key])
+function hasCatalogFilters(filters, defaults = defaultCatalogFilters) {
+  return Object.keys(defaults).some((key) => filters[key] !== defaults[key])
 }
 function retainDiscoverDisclosure() {
   const details = document.querySelector('.discover-view [data-catalog-filters="discover"]')
@@ -93,12 +99,24 @@ function cover(anime) {
   return h('<div class="anime-cover" style="--cover:$0" aria-hidden="true"><span>$1</span><strong>$2</strong></div>', color,
     demoById.has(anime.id) ? 'UKÁZKA' : 'KITSU', safe(anime.title))
 }
-function liveDiscovery() { return filterDiscovery(discovery.items, entries, skipped) }
-function usesDemoDiscovery() { return discovery.status === 'error' && !hasCatalogFilters(discovery.filters) && !liveDiscovery().length }
-function available() { return usesDemoDiscovery() ? filterDiscovery(catalog, entries, skipped) : liveDiscovery() }
+const recommendationLookup = (id) => catalogCache.get(id) || demoById.get(id)
+const recommendDiscovery = () => discovery.filters.sort === 'recommended'
+function currentDiscoveryDeck() {
+  const eligible = filterDiscovery(discovery.items, entries, skipped.keys())
+  const useDemo = discovery.status === 'error' && !hasCatalogFilters(discovery.filters, defaultDiscoveryFilters) && !eligible.length
+  const ranked = useDemo ? filterDiscovery(catalog, entries, skipped.keys()) :
+    recommendDiscovery() ? rankRecommendations(eligible, entries, skipped, recommendationLookup, recentDecisions) : eligible
+  const pinned = ranked.find((anime) => anime.id === discovery.displayedId)
+  const items = pinned ? [pinned, ...ranked.filter((anime) => anime.id !== pinned.id)] : ranked
+  const personalized = !useDemo && recommendDiscovery() && items.some((anime, index) => anime.id !== eligible[index]?.id)
+  return { items, useDemo, personalized }
+}
+function available() { return currentDiscoveryDeck().items }
 function discover() {
-  return renderDiscover({ available: available(), loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
-    catalogStatus: discovery.status, useDemo: usesDemoDiscovery(), hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, poster, safe, h })
+  const { items, useDemo, personalized } = currentDiscoveryDeck()
+  if (!loading && (!session?.user || remoteReady)) discovery.displayedId = items[0]?.id ?? ''
+  return renderDiscover({ available: items, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
+    catalogStatus: discovery.status, useDemo, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
 }
 function catalogFeedback(message) {
   const status = document.querySelector('#catalog-feedback')
@@ -141,7 +159,7 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
   discovery.controller = controller
   discovery.pendingAction = trigger
   discovery.status = 'loading'
-  const filters = { ...discovery.filters }
+  const filters = { ...discovery.filters, sort: recommendDiscovery() ? 'popular' : discovery.filters.sort }
   catalogView(focus)
   catalogFeedback('Načítám tituly z Kitsu.')
   const page = discovery.page + 1
@@ -161,20 +179,25 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
     if (discovery.controller === controller) {
       discovery.controller = null
       discovery.pendingAction = ''
-      catalogView()
+      const currentCard = document.querySelector('.discover-card')?.dataset.animeId
+      if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
       catalogFeedback(discovery.status === 'error' ? 'Kitsu není dostupné.' :
         available().length ? 'Tituly z Kitsu jsou načtené.' :
         discovery.hasMore ? 'Tato várka nemá vhodné tituly.' : 'V nabídce už další anime není.')
     }
   }
 }
-function resetDiscoveryPage(filters, focus) {
-  cancelDiscoveryRequest()
-  discovery.filters = filters
+function resetDiscoveryDeck() {
   discovery.items = []
   discovery.page = 0
   discovery.hasMore = true
   discovery.status = 'idle'
+  discovery.displayedId = ''
+}
+function resetDiscoveryPage(filters, focus) {
+  cancelDiscoveryRequest()
+  discovery.filters = filters
+  resetDiscoveryDeck()
   if (loading || (session?.user && !remoteReady)) catalogView(focus)
   else void loadDiscoveryPage('', focus)
 }
@@ -269,6 +292,9 @@ function setSession(next) {
   busy = false
   redrawAfterDialog = false
   skipped.clear()
+  recentDecisions.length = 0
+  cancelDiscoveryRequest()
+  resetDiscoveryDeck()
   entries = id ? [] : guestEntries()
   remoteReady = false
   loading = false
@@ -414,18 +440,36 @@ function account() {
   dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">Zavřít</button><div class="account-box"><h2 id="account-title">$0</h2>$1<p role="status" data-account-message></p></div>', sync.configured ? 'Účet AniBest' : 'Místní demo', content)
   dialog.showModal()
 }
+function rememberDiscoveryDecision(anime, action) {
+  recentDecisions.push({ anime, action })
+  if (recentDecisions.length > 2) recentDecisions.shift()
+}
 async function discoveryAction(action, id) {
   const anime = available()[0]
   if (!anime || anime.id !== id || busy || (session?.user && !remoteReady)) return
   if (action === 'skip') {
-    skipped.add(anime.id)
+    skipped.set(anime.id, anime)
+    rememberDiscoveryDecision(anime, 'skip')
+    discovery.displayedId = ''
     catalogView('[data-action="skip"]')
     if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
     return
   }
+  const originalCard = document.querySelector('.discover-card')
+  const originalFilters = discovery.filters
+  const accountVersion = authVersion
   if (await mutate(normalizeEntry({anime_id: anime.id, anime: savedAnime(anime.id), status:'planned', rating:null, note:''}))) {
-    catalogView('[data-action="save-discovery"]')
-    if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+    if (accountVersion !== authVersion) return
+    rememberDiscoveryDecision(anime, 'save')
+    const visibleCard = document.querySelector('.discover-card')
+    if (view === 'discover' && visibleCard?.dataset.animeId === anime.id) {
+      const sameCard = visibleCard === originalCard && discovery.filters === originalFilters
+      if (sameCard) discovery.displayedId = ''
+      const focused = document.activeElement?.dataset
+      const keepSaveFocus = sameCard && focused?.action === 'save-discovery' && focused.id === anime.id
+      catalogView(keepSaveFocus ? '[data-action="save-discovery"]' : '')
+      if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+    }
     show(anime.title + ' je v „Chci vidět“.')
   }
 }
@@ -470,7 +514,8 @@ app.addEventListener('input', (event) => {
 app.addEventListener('change', (event) => {
   const select = event.target
   const field = select.dataset?.catalogFilter
-  if (!Object.hasOwn(catalogFilters, field) || !catalogFilters[field].includes(select.value)) return
+  const recommendedSort = field === 'sort' && select.value === 'recommended' && select.closest('.discover-view')
+  if (!recommendedSort && (!Object.hasOwn(catalogFilters, field) || !catalogFilters[field].includes(select.value))) return
   const focus = '[data-catalog-filter="' + field + '"]'
   const picker = select.closest('#editor')
   if (picker?.open && !editId && field !== 'sort') {
@@ -525,11 +570,15 @@ app.addEventListener('click', async (event) => {
     const focus = '[data-catalog-filter="genre"]'
     const picker = btn.closest('#editor')
     if (picker?.open && !editId && hasCatalogFilters(editorRequests.get(picker).filters)) updatePickerFilters(picker, { ...defaultCatalogFilters }, focus)
-    else if (view === 'discover' && btn.closest('.discover-view') && hasCatalogFilters(discovery.filters)) resetDiscoveryPage({ ...defaultCatalogFilters }, focus)
+    else if (view === 'discover' && btn.closest('.discover-view') && hasCatalogFilters(discovery.filters, defaultDiscoveryFilters)) resetDiscoveryPage({ ...defaultDiscoveryFilters }, focus)
     return
   }
   if (action === 'catalog-next' || action === 'catalog-retry') return loadDiscoveryPage(action)
-  if (action === 'reset-skipped') { skipped.clear(); return catalogView('[data-action="skip"]') }
+  if (action === 'reset-skipped') {
+    skipped.clear()
+    recentDecisions.length = 0
+    return catalogView('[data-action="skip"]')
+  }
   if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)
   if (action === 'remove' && !busy && confirm('Odebrat anime i tvoji poznámku z knihovny?')) {
     if (await mutate(null,editId)) { rerender('.page-title'); show('Anime je odebrané.') }

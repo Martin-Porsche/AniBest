@@ -9,12 +9,12 @@ Osobní anime knihovna pro mobil i počítač s vyhledáváním skutečných ani
 
 V **Objevovat** a při hledání titulu lze zúžit katalog podle žánru a věkového označení Kitsu (**G**, **PG**, **R**). Vedle ovladače **Filtry** je počet použitých filtrů; samotné řazení se do počtu nezapočítává. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
 
-V **Objevovat** lze nabídku seřadit podle popularity, data vydání nebo hodnocení uživatelů Kitsu. Řazení určuje pořadí výsledků z katalogu, nejde o osobní doporučení AniBestu.
+V **Objevovat** je výchozí řazení **Pro tebe**. Zohledňuje žánry z knihovny, stav sledování a hodnocení. Přeskočení je slabší signál a platí jen v aktuální relaci. Bez použitelné historie zůstává pořadí podle popularity Kitsu. Můžeš také vybrat nepřizpůsobené řazení podle popularity, data vydání nebo hodnocení Kitsu. Věkové a žánrové filtry platí ve všech režimech.
 
 
 ## Katalog a výpadky připojení
 
-Vyhledávání a nabídky v Objevovat používají veřejný [katalog Kitsu](https://kitsu.app/). Plakáty se načítají ze serveru Kitsu. Viz [dokumentaci API Kitsu](https://hummingbird-me.github.io/api-docs/). Kitsu dostává hledaný název a parametry katalogu, ne poznámky, hodnocení ani přihlašovací údaje AniBest.
+Vyhledávání a nabídky v Objevovat používají veřejný [katalog Kitsu](https://kitsu.app/). Plakáty se načítají ze serveru Kitsu. Viz [dokumentaci API Kitsu](https://hummingbird-me.github.io/api-docs/). Kitsu dostává hledaný název a parametry katalogu. Pořadí se počítá v prohlížeči; Kitsu nedostává knihovnu, odvozené preference, jednotlivá hodnocení, poznámky ani přihlašovací údaje.
 
 Při výpadku Kitsu jsou k dispozici ukázkové tituly. S uloženým titulem zůstávají jeho základní údaje, takže knihovna nemusí znovu kontaktovat Kitsu, aby je zobrazila. Dříve uložené místní záznamy jsou dostupné i bez něj. K načtení knihovny účtu je potřeba Supabase a plakáty bez připojení nemusejí být dostupné.
 
@@ -37,4 +37,4 @@ Ověření: `npm test` a `npm run build`.
 3. V Supabase Auth zapni přihlášení e-mailem a nastav adresu webu a přesné povolené návratové adresy, například `http://localhost:5173/` pro vývoj. Na druhém zařízení otevři stejnou veřejně dostupnou adresu, ne localhost. Viz [přihlašovací odkazy](https://supabase.com/docs/reference/javascript/auth-signinwithotp) a [návratové adresy](https://supabase.com/docs/guides/auth/redirect-urls).
 4. Na mobilu se přihlas odkazem z e-mailu a ulož anime. Na PC se přihlas stejným e-mailem, ověř stejný záznam, pak změň jeho stav a po přepnutí zpět nebo obnovení ho zkontroluj na mobilu.
 
-`npm run build` připraví statický web v `dist/`. Vlastní doporučovací algoritmus a import existujících seznamů zatím nejsou součástí.
+`npm run build` připraví statický web v `dist/`. Import existujících seznamů zatím není součástí.

@@ -33,6 +33,12 @@
 
 .discover-gesture { margin-block-start: 5px; }
 
+.discover-ranking {
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.4;
+}
+
 .discover-stage {
   overflow-x: clip;
   overflow-clip-margin: 4px;

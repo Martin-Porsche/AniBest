@@ -6,7 +6,7 @@ const arrowRight = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 
 const episodesPlural = new Intl.PluralRules('cs')
 
 export function renderDiscover({ available, loading, remoteReady, isSignedIn, skippedCount, catalogStatus,
-  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen }) {
+  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized }) {
   const anime = available[0]
   const hasCard = anime && !loading && (!isSignedIn || remoteReady)
   const intro = h(
@@ -49,11 +49,13 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
   const artwork = poster(anime, true)
   const notice = catalogStatus === 'error' ? h('<div class="catalog-notice"><p>Kitsu se nepodařilo načíst. $0</p>$1</div>',
     useDemo ? 'Teď vidíš ukázkové tituly bez plakátů.' : 'Můžeš dál procházet už načtené tituly.', retry) : ''
+  const ranking = personalized === true && !useDemo && (filters?.sort ?? 'recommended') === 'recommended'
+    ? '<p class="discover-ranking">Pořadí zohledňuje tvoji knihovnu a nedávná přeskočení.</p>' : ''
   const synopsis = anime.description
     ? h('<details class="catalog-synopsis"><summary>Celý popis</summary><p>$0</p></details>', safe(anime.description)) : ''
   return view(h(
-    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta">$5$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1">$8<span>Přeskočit</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1"><span>Do „Chci vidět“</span>$9</button></div>$10$11',
+    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta">$5$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1">$8<span>Přeskočit</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1"><span>Do „Chci vidět“</span>$9</button></div>$13$10$11',
     artwork ? ' has-catalog-poster' : '', safe(anime.id), artwork ? ' catalog-discovery-art' : '', tone, artwork,
-    safe(metadata), safe(anime.title), safe(anime.description || 'Popis není k dispozici.'), arrowLeft, arrowRight, synopsis, notice, renderCatalogAge(anime.ageRating),
+    safe(metadata), safe(anime.title), safe(anime.description || 'Popis není k dispozici.'), arrowLeft, arrowRight, synopsis, notice, renderCatalogAge(anime.ageRating), ranking,
   ))
 }
