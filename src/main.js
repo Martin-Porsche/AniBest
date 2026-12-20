@@ -1,4 +1,7 @@
 import './styles.css'
+import './editor.css'
+import { renderLibrary } from './library-view.js'
+import { renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
 import { catalog, statuses, catalogSearch, filterDiscovery, normalizeEntry } from './domain.js'
 import { sync } from './sync.js'
@@ -46,37 +49,12 @@ function cover(anime) {
 function h(template, ...values) {
   return template.replace(/\$(\d+)/g, (_, position) => String(values[Number(position)] ?? ''))
 }
-function cards() {
-  const visible = entries.filter((entry) => filter === 'all' || filter === entry.status)
-  if (loading) return '<div class="empty-state"><p>Načítám knihovnu…</p></div>'
-  if (session?.user && !remoteReady) return '<div class="empty-state"><h2>Knihovna není dostupná</h2><p>Zkus obnovit připojení.</p><button class="button button-secondary" data-action="refresh">Zkusit znovu</button></div>'
-  if (!visible.length) return '<div class="empty-state"><h2>Tady zatím nic není</h2><p>Přidej anime z katalogu nebo objev něco nového.</p><button class="button button-primary" data-action="add">Zapsat anime</button></div>'
-  return h('<div class="watchlist-grid">$0</div>', visible.map((entry) => {
-    const anime = byId(entry.anime_id)
-    if (!anime) return ''
-    return h('<article class="anime-card">$0<div class="anime-card-body"><p class="status-chip">$1</p><h2 class="anime-title">$2</h2><p class="anime-meta">$3$4</p>$5<div class="entry-actions"><button class="button button-secondary" data-action="edit" data-id="$6" aria-label="Upravit $2">Upravit</button></div></div></article>',
-      cover(anime), safe(statuses[entry.status]), safe(anime.title), safe(anime.genre),
-      entry.rating == null ? '' : h(' · $0/10', safe(entry.rating)),
-      entry.note ? h('<p class="note">$0</p>', safe(entry.note)) : '', safe(anime.id))
-  }).join(''))
-}
 function library() {
-  const counts = Object.entries(statuses).map(([id,label]) => h(
-    '<div class="summary-card"><span class="summary-label">$0</span><strong class="summary-value">$1</strong></div>',
-    safe(label), loading ? '–' : entries.filter((entry) => entry.status === id).length))
-  const filters = [['all','Všechno'], ...Object.entries(statuses)].map(([id,label]) => h(
-    '<button class="button button-secondary" data-action="filter" data-id="$0" aria-pressed="$1">$2</button>',
-    safe(id), filter === id, safe(label))).join('')
-  return h('<header class="section-header"><div><p class="page-kicker">Tvoje knihovna</p><h1 class="page-title" tabindex="-1">Moje anime</h1><p class="page-description">Co sleduješ, co máš v plánu a co už máš za sebou.</p></div><button class="button button-primary" data-action="add">+ Zapsat anime</button></header><div class="summary-grid">$0</div><div class="toolbar" role="group" aria-label="Stav anime">$1</div>$2', counts.join(''), filters, cards())
+  return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses, byId, cover, safe, h })
 }
 function available() { return filterDiscovery(catalog, entries, skipped) }
 function discover() {
-  const anime = available()[0]
-  const intro = '<header class="section-header"><div><p class="page-kicker">Testovací katalog</p><h1 class="page-title" tabindex="-1">Objevovat</h1><p class="page-description">Doprava uložit, doleva přeskočit. Fungují i tlačítka.</p></div></header>'
-  if (loading || (session?.user && !remoteReady)) return intro + '<div class="empty-state"><p>Nejdřív potřebuju načíst tvoji knihovnu.</p><button class="button button-secondary" data-action="refresh">Obnovit knihovnu</button></div>'
-  if (!anime) return intro + h('<div class="empty-state"><h2 tabindex="-1">Pro dnešek hotovo</h2><p>Prošel jsi celý testovací katalog.</p>$0</div>', skipped.size ? '<button class="button button-secondary" data-action="reset-skipped">Ukázat přeskočené znovu</button>' : '')
-  return intro + h('<div class="discover-layout"><article class="discover-card anime-card">$0<div class="anime-card-body"><h2 class="anime-title">$1</h2><p class="anime-meta">$2 · $3 dílů</p><p>$4</p></div></article><div class="discover-actions"><button class="button button-secondary" data-action="skip">← Přeskočit</button><button class="button button-primary" data-action="save-discovery">Uložit →</button></div></div>',
-    cover(anime), safe(anime.title), safe(anime.genre), safe(anime.episodes), safe(anime.description))
+  return renderDiscover({ available: available(), loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size, cover, safe, h })
 }
 function render() {
   app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
@@ -93,7 +71,7 @@ function rerender(focus) {
 }
 function setBusy(next) {
   busy = next
-  document.querySelectorAll('[data-action="save-discovery"],[data-action="skip"],[data-action="remove"],#entry-form button[type=submit]').forEach((btn) => { if (next) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
+  document.querySelectorAll('[data-action="save-discovery"],[data-action="skip"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
 }
 function updateEntries(entry, deleteId, from = entries) {
   const id = deleteId || entry.anime_id
@@ -164,29 +142,61 @@ function setSession(next) {
   if (id) void refresh(true)
   else rerender('.page-title')
 }
+const episodePlurals = new Intl.PluralRules('cs')
+const editorDrafts = new WeakMap()
+function editorMetadata(anime) {
+  const unit = { one: 'díl', few: 'díly' }[episodePlurals.select(anime.episodes)] || 'dílů'
+  return `${anime.genre} · ${anime.episodes} ${unit}`
+}
 function editor(id = '') {
+  if (id && !byId(id)) return
   editId = id
   search = ''
   const dialog = document.querySelector('#editor')
-  dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">Zavřít</button><h2 id="editor-title">$0</h2><div class="form-stack">$1<form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status"></p></form></div>',
+  dialog.dataset.mode = id ? 'edit' : 'add'
+  editorDrafts.set(dialog, new Map())
+  dialog.setAttribute('aria-describedby', 'editor-description')
+  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Šesté nebe" autocomplete="off"></label><div class="editor-results-heading"><h3>Katalog</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
     id ? 'Upravit záznam' : 'Zapsat anime',
-    id ? '' : '<label class="field" data-title-search>Najdi titul v testovacím katalogu<input type="search" id="title-search" autocomplete="off"></label>')
+    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyber titul z testovacího katalogu.')
   renderEntryFields()
   dialog.showModal()
-  dialog.querySelector('#title-search, select')?.focus()
+  dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
 }
 function renderEntryFields() {
-  const box = document.querySelector('#entry-fields')
-  if (editId && !byId(editId)) return
+  const dialog = document.querySelector('#editor')
+  const form = dialog.querySelector('#entry-form')
+  const catalogPane = dialog.querySelector('[data-title-search]')
+  const box = form.querySelector('#entry-fields')
+  const description = dialog.querySelector('#editor-description')
   if (!editId) {
+    catalogPane.hidden = false
+    form.hidden = true
+    description.textContent = 'Vyber titul z testovacího katalogu.'
     const found = catalogSearch(catalog, search)
-    box.innerHTML = found.length ? h('<div class="form-stack">$0</div>', found.map((anime) => h('<button type="button" class="button button-secondary" data-action="pick" data-id="$0">$1</button>', safe(anime.id), safe(anime.title))).join('')) : '<p>V testovacím katalogu tenhle titul není.</p>'
+    dialog.querySelector('[data-result-count]').textContent = 'Počet titulů: ' + found.length
+    dialog.querySelector('[data-entry-results]').innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
+      h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-result-copy"><strong>$1</strong><span class="editor-meta">$2</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
+        safe(anime.id), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
+      '<div class="editor-no-results"><p>V katalogu není žádný odpovídající titul.</p><button type="button" class="button button-ghost" data-action="clear-title-search">Vymazat hledání</button></div>'
     return
   }
+  const anime = byId(editId)
+  if (!anime) return
+  catalogPane.hidden = true
+  form.hidden = false
+  form.querySelector('[data-edit-message]').textContent = ''
   const record = entries.find((entry) => entry.anime_id === editId)
-  box.innerHTML = h('<h3>$0</h3><div class="form-stack"><label class="field">Stav<select name="status">$1</select></label><label class="field">Hodnocení (nepovinné, 1–10)<input type="number" name="rating" min="1" max="10" inputmode="numeric" value="$2"></label><label class="field">Poznámka (nepovinná)<textarea name="note" rows="3" maxlength="1000">$3</textarea></label><div class="entry-actions"><button class="button button-primary" type="submit">Uložit záznam</button>$4</div></div>',
-    safe(byId(editId).title), Object.entries(statuses).map(([id,label]) => h('<option value="$0"$1>$2</option>', id, id === (record?.status || 'completed') ? ' selected' : '', label)).join(''),
-    safe(record?.rating ?? ''), safe(record?.note ?? ''), record ? '<button type="button" class="button button-ghost" data-action="remove">Odebrat z knihovny</button>' : '')
+  const values = editorDrafts.get(dialog).get(editId) ?? record
+  description.textContent = record ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Zvol stav a případně doplň hodnocení.'
+  const options = Object.entries(statuses).map(([id,label]) => h('<option value="$0"$1>$2</option>',
+    id, id === (values?.status || 'completed') ? ' selected' : '', safe(label))).join('')
+  box.innerHTML = h('<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">Stav<select name="status">$3</select></label><div class="field"><label for="editor-rating">Hodnocení <small class="editor-optional">nepovinné</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">Od 1 do 10</small></div><label class="field editor-notes"><span>Poznámka <small class="editor-optional">nepovinná</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7',
+    safe(anime.title), safe(editorMetadata(anime)),
+    dialog.dataset.mode === 'add' ? '<button type="button" class="button button-ghost" data-action="change-title">Vybrat jiný titul</button>' : '',
+    options, safe(values?.rating ?? ''), safe(values?.note ?? ''),
+    record ? 'Uložit změny' : 'Přidat do knihovny',
+    record ? '<div class="editor-remove"><p class="editor-meta">Odebráním se smaže i hodnocení a poznámka.</p><button type="button" class="button button-ghost" data-action="remove">Odebrat z knihovny</button></div>' : '')
 }
 function account() {
   const dialog = document.querySelector('#account')
@@ -255,11 +265,24 @@ app.addEventListener('click', async (event) => {
     }
     return editor(id)
   }
-  if (action === 'pick') {
+  if (action === 'pick' && byId(id)) {
     editId = id
-    document.querySelector('[data-title-search]').hidden = true
     renderEntryFields()
-    document.querySelector('#editor select')?.focus()
+    document.querySelector('#editor-selected-title')?.focus()
+    return
+  }
+  if (action === 'change-title' || action === 'clear-title-search') {
+    const dialog = btn.closest('#editor')
+    if (!dialog || busy) return
+    if (action === 'change-title') {
+      const fields = new FormData(dialog.querySelector('#entry-form'))
+      editorDrafts.get(dialog).set(editId, { status: fields.get('status'), rating: fields.get('rating'), note: fields.get('note') })
+    }
+    editId = ''
+    const input = dialog.querySelector('#title-search')
+    if (action === 'clear-title-search') { search = ''; input.value = '' }
+    renderEntryFields()
+    input.focus()
     return
   }
   if (action === 'reset-skipped') { skipped.clear(); return rerender('[data-action="skip"]') }

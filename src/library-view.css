@@ -1,0 +1,193 @@
+.library-header {
+  align-items: center;
+  gap: 12px 20px;
+}
+
+.library-header .page-title {
+  margin-block-start: 0;
+}
+
+.library-add {
+  flex: none;
+}
+
+.library-add > span {
+  font-size: 1.2em;
+  line-height: 1;
+}
+
+.library-filters {
+  align-items: stretch;
+  gap: 8px;
+}
+
+.library-filters .button {
+  background: transparent;
+  white-space: normal;
+}
+
+.library-filters .button[aria-pressed="true"] {
+  background: var(--surface);
+  text-decoration: none;
+}
+
+.library-filters .button[aria-pressed="true"] .library-filter-label {
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+
+.library-filter-count {
+  min-inline-size: 1.4em;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-size: .79rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-filters .button[aria-pressed="true"] .library-filter-count {
+  color: var(--accent);
+}
+
+.watchlist-grid.library-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+  gap: 10px;
+}
+
+.library-record {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px 12px;
+  padding: 12px;
+}
+
+.library-cover {
+  overflow: hidden;
+  border-radius: 6px;
+  aspect-ratio: 3 / 4;
+}
+
+.library-cover .anime-cover {
+  align-items: center;
+  justify-content: center;
+  min-block-size: 0;
+  block-size: 100%;
+  padding: 5px;
+  text-align: center;
+}
+
+.library-cover .anime-cover::after {
+  inset-block-start: -24%;
+  inset-inline-end: -38%;
+  inline-size: 68px;
+}
+
+.library-cover .anime-cover > span:first-child {
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  font-size: .56rem;
+  font-weight: 700;
+  letter-spacing: .025em;
+}
+
+.library-cover .anime-cover strong {
+  display: none;
+}
+
+.library-record .library-record-body {
+  min-inline-size: 0;
+  gap: 7px;
+  padding: 0;
+}
+
+.library-record .anime-title {
+  font-size: 1.12rem;
+  text-wrap: initial;
+}
+
+.library-record-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+
+.library-record .library-status {
+  min-inline-size: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--surface-raised);
+  color: var(--foreground);
+}
+
+.library-rating {
+  color: var(--accent);
+  font-size: .88rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-record .library-note {
+  padding-block-start: 3px;
+  font-size: .9rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.library-record .library-record-action {
+  grid-column: 2;
+  margin: 0;
+}
+
+.library-record-action .button {
+  min-block-size: 44px;
+}
+
+.library-empty {
+  padding: clamp(16px, 3vw, 23px);
+}
+
+.library-empty h2 {
+  font-size: 1.22rem;
+}
+
+.library-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.library-empty-actions .library-discover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.library-sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (min-width: 42rem) {
+  .library-record {
+    grid-template-columns: 58px minmax(0, 1fr) auto;
+  }
+
+  .library-record .library-record-action {
+    grid-column: auto;
+  }
+}
+
+@media (hover: hover) {
+  .library-filters .button:hover {
+    background: var(--surface-raised);
+  }
+}

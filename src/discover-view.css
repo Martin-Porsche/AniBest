@@ -1,0 +1,145 @@
+.discover-view {
+  display: grid;
+  gap: 12px;
+  inline-size: min(100%, 38rem);
+  margin-inline: auto;
+}
+
+.discover-intro,
+.discover-heading {
+  min-inline-size: 0;
+}
+
+.discover-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.discover-heading .page-title {
+  margin: 0;
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
+  letter-spacing: -.025em;
+}
+
+.discover-catalog,
+.discover-gesture {
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.4;
+}
+
+.discover-gesture { margin-block-start: 5px; }
+
+.discover-stage {
+  overflow-x: clip;
+  overflow-clip-margin: 4px;
+}
+
+.discover-view .discover-card {
+  display: grid;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  touch-action: pan-y pinch-zoom;
+}
+
+.discover-art {
+  position: relative;
+  display: grid;
+  min-block-size: clamp(64px, 17vw, 108px);
+  place-items: center;
+  overflow: hidden;
+  border-block-end: 1px solid var(--line);
+  background: #35343b;
+  background: color-mix(in srgb, var(--discover-tone) 32%, var(--surface));
+}
+
+.discover-art::before {
+  position: absolute;
+  inline-size: 12rem;
+  aspect-ratio: 1;
+  border: 1px solid rgb(255 255 255 / .19);
+  border-radius: 50%;
+  box-shadow: 0 0 0 12px rgb(255 255 255 / .05), 0 0 0 26px rgb(255 255 255 / .04);
+  transform: translate(26%, 17%);
+  content: "";
+}
+
+.discover-emblem,
+.discover-emblem::after {
+  border: 1px solid rgb(255 255 255 / .45);
+  border-radius: 5px;
+  background: rgb(255 255 255 / .10);
+}
+
+.discover-emblem {
+  position: relative;
+  inline-size: 27px;
+  aspect-ratio: 4 / 5;
+  transform: rotate(-11deg);
+}
+
+.discover-emblem::after {
+  position: absolute;
+  inset: -4px 4px 4px -4px;
+  transform: rotate(-10deg);
+  content: "";
+}
+
+.discover-content {
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  min-inline-size: 0;
+  padding: clamp(12px, 3.3vw, 22px);
+}
+
+.discover-content .anime-title {
+  font-size: clamp(1.2rem, 4vw, 1.7rem);
+  line-height: 1.2;
+  letter-spacing: -.02em;
+}
+
+.discover-content .anime-meta { line-height: 1.35; }
+
+.discover-description {
+  margin-block-start: 2px;
+  color: var(--foreground);
+  font-size: .925rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.discover-view .discover-actions {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  align-items: stretch;
+  gap: 8px;
+}
+
+.discover-view .discover-actions .button {
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding: 8px clamp(4px, 2vw, 12px);
+  font-size: clamp(.85rem, 3.7vw, .98rem);
+}
+
+.discover-view .discover-actions .button[aria-disabled="true"] { opacity: .58; }
+.discover-view .discover-actions svg { flex: 0 0 16px; }
+.discover-view .discover-actions span { min-inline-size: 0; overflow-wrap: anywhere; }
+
+@media (min-width: 42rem) {
+  .discover-view { gap: 14px; }
+  .discover-stage { overflow: visible; }
+  .discover-view .discover-card { grid-template-columns: minmax(9rem, .34fr) minmax(0, 1fr); }
+
+  .discover-art {
+    min-block-size: 150px;
+    border-block-end: 0;
+    border-inline-end: 1px solid var(--line);
+  }
+
+  .discover-emblem { inline-size: 42px; }
+}
