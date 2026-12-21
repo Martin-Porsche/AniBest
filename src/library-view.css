@@ -55,6 +55,20 @@
   gap: 10px;
 }
 
+.library-section > h2 {
+  font-size: clamp(1.16rem, 3vw, 1.4rem);
+  text-wrap: initial;
+}
+
+.library-section > .watchlist-grid { margin-block-start: 9px; }
+
+.library-continue .library-progress-increment:not(:disabled) { border-color: var(--accent); }
+
+.library-continue .library-record > .library-note {
+  grid-column: 2 / -1;
+  padding-block-start: 0;
+}
+
 .library-record {
   display: grid;
   grid-template-columns: 58px minmax(0, 1fr);

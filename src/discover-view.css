@@ -149,3 +149,7 @@
 
   .discover-emblem { inline-size: 42px; }
 }
+
+.discover-undo { display: flex; justify-content: center; }
+.discover-undo [data-action="undo-discovery"] { min-block-size: 44px; }
+.discover-undo [aria-disabled="true"] { opacity: .6; cursor: progress; }

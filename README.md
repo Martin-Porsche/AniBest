@@ -62,3 +62,9 @@ Před nasazením aplikuj `supabase/migrations/202612210004_private_profile.sql`.
 ## Pořadí sérií v Discoveru
 
 Když katalog označí titul jako pokračování, Discover nabídne nejdřív chybějící starší řadu, pokud jde podle katalogu ověřit a odpovídá filtrům. Přeskočení ji nepočítá jako přidanou. Už uloženou řadu neopakuje; po jejím přidání může nabídnout pokračování. Přímé hledání v knihovně se nemění.
+
+## Rychlé akce
+
+V Discoveru lze vrátit poslední přeskočení nebo právě uložený titul. Vrácení uložení neodebere záznam, který mezitím změnil stav, poznámku, hodnocení nebo postup. Akce platí pro aktuální relaci a výběr, nikoli pro starší swipy.
+
+Ve výchozím přehledu **My anime** jsou nahoře až tři rozkoukané tituly s tlačítkem **+1**. Tituly zůstávají dostupné také ve filtru **Watching**.

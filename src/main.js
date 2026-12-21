@@ -44,6 +44,7 @@ let search = ''
 const skipped = new Map()
 const uncertainProgress = new Set()
 const recentDecisions = []
+let lastDiscoveryAction = null
 let loading = false
 let busy = false
 let loadVersion = 0
@@ -157,7 +158,7 @@ function discover() {
   const { items, useDemo, personalized } = currentDiscoveryDeck()
   if (!loading && (!session?.user || remoteReady)) discovery.displayedId = items[0]?.id ?? ''
   return renderDiscover({ available: items, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
-    catalogStatus: discovery.status, useDemo, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
+    catalogStatus: discovery.status, useDemo, lastAction: lastDiscoveryAction?.action, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
 }
 function catalogFeedback(message) {
   const status = document.querySelector('#catalog-feedback')
@@ -251,6 +252,7 @@ function resetDiscoveryDeck() {
   discovery.displayedId = ''
 }
 function resetDiscoveryPage(filters, focus) {
+  lastDiscoveryAction = null
   cancelDiscoveryRequest()
   discovery.filters = filters
   resetDiscoveryDeck()
@@ -290,7 +292,7 @@ function rerender(focus) {
 }
 function setBusy(next) {
   busy = next
-  document.querySelectorAll('[data-action="increment-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.has(btn.dataset.id))) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
+  document.querySelectorAll('[data-action="increment-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="undo-discovery"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.has(btn.dataset.id))) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
 }
 function updateEntries(entry, deleteId, from = entries) {
   const id = deleteId || entry.anime_id
@@ -441,6 +443,7 @@ function setSession(next, event) {
   skipped.clear()
   uncertainProgress.clear()
   recentDecisions.length = 0
+  lastDiscoveryAction = null
   discovery.seed = newDiscoverySeed()
   cancelDiscoveryRequest()
   resetDiscoveryDeck()
@@ -876,37 +879,125 @@ async function changeLocale(select) {
     accountFeedback(tr('Jazyk účtu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save your account language. Try again.'), true)
   }
 }
-function rememberDiscoveryDecision(anime, action) {
+
+function rememberDiscoveryDecision(anime, action, savedEntry) {
+  lastDiscoveryAction = { anime, action, savedEntry, previous: recentDecisions.slice() }
   recentDecisions.push({ anime, action })
   if (recentDecisions.length > 2) recentDecisions.shift()
+  lastDiscoveryAction.after = recentDecisions.slice()
 }
+
+function uneditedDiscoveryEntry(current, expected) {
+  return current?.anime_id === expected.anime_id && current.status === 'planned' &&
+    current.rating == null && current.watched_episodes == null && current.note === '' &&
+    JSON.stringify(current.anime ?? null) === JSON.stringify(expected.anime ?? null)
+}
+
+async function changeDiscoveryLibrary(entry, undo = false) {
+  if (busy || loading || (session?.user && !remoteReady)) return false
+  const userId = session?.user?.id
+  const version = authVersion
+  const current = userId ? entries : guestEntries()
+  const existing = current.find((record) => record.anime_id === entry.anime_id)
+  if (undo ? !uneditedDiscoveryEntry(existing, entry) : Boolean(existing)) return false
+  setBusy(true)
+  ++loadVersion
+  try {
+    let written = true
+    if (userId) {
+      written = undo ? await sync.undoDiscoverySave(userId, entry) : await sync.saveDiscovery(userId, entry)
+    } else {
+      localStorage.setItem(guestKey, JSON.stringify(updateEntries(undo ? null : entry, undo ? entry.anime_id : '', current)))
+    }
+    if (version !== authVersion || !written) return false
+    entries = updateEntries(undo ? null : entry, undo ? entry.anime_id : '', current)
+    return true
+  } finally {
+    if (version === authVersion) setBusy(false)
+  }
+}
+
+async function undoDiscovery() {
+  const last = lastDiscoveryAction
+  if (!last || view !== 'discover' || busy || loading || (session?.user && !remoteReady)) return
+  const version = authVersion
+  const filters = discovery.filters
+  if (last.action === 'save') {
+    try {
+      if (!(await changeDiscoveryLibrary(last.savedEntry, true))) {
+        if (version !== authVersion) return
+        if (lastDiscoveryAction === last) lastDiscoveryAction = null
+        if (session?.user) await refresh()
+        if (version === authVersion && view === 'discover') {
+          catalogView()
+          show(tr('Záznam už se změnil. Nic jsem neodebrala.', 'This entry has changed. Nothing was removed.'), true)
+        }
+        return
+      }
+    } catch {
+      if (version === authVersion && view === 'discover') {
+        show(tr('Vrácení se nepodařilo potvrdit. Zkontroluj seznam.', "Couldn't confirm the undo. Check your watchlist."), true)
+      }
+      return
+    }
+  } else {
+    skipped.delete(last.anime.id)
+  }
+  if (version !== authVersion) return
+  const inContext = lastDiscoveryAction === last
+  if (inContext) lastDiscoveryAction = null
+  const sameHistory = recentDecisions.length === last.after.length && recentDecisions.every((item, index) => item === last.after[index])
+  if (sameHistory) {
+    recentDecisions.splice(0, recentDecisions.length, ...last.previous)
+  } else {
+    const index = recentDecisions.findLastIndex((item) => item.anime.id === last.anime.id && item.action === last.action)
+    if (index >= 0) recentDecisions.splice(index, 1)
+  }
+  if (view === 'discover') {
+    const restore = inContext && discovery.filters === filters
+    const active = document.activeElement
+    if (restore) discovery.displayedId = last.anime.id
+    const focus = restore && (active?.dataset.action === 'undo-discovery' || active === document.body) ? '#discover-title' : ''
+    catalogView(focus)
+    show(tr('Poslední tah byl vrácen.', 'Last swipe undone.'))
+  } else if (document.querySelector('dialog[open]')) redrawAfterDialog = true
+  else render()
+}
+
 async function discoveryAction(action, id) {
   const anime = available()[0]
-  if (!anime || anime.id !== id || busy || (session?.user && !remoteReady)) return
+  if (view !== 'discover' || !anime || anime.id !== id || busy || loading || (session?.user && !remoteReady)) return
   if (action === 'skip') {
     skipped.set(anime.id, anime)
     rememberDiscoveryDecision(anime, 'skip')
     discovery.displayedId = ''
-    catalogView('[data-action="skip"]')
+    catalogView(available().length ? '[data-action="skip"]' : '[data-action="undo-discovery"]')
     if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
     return
   }
-  const originalCard = document.querySelector('.discover-card')
-  const originalFilters = discovery.filters
-  const accountVersion = authVersion
-  if (await mutate(normalizeEntry({anime_id: anime.id, anime: savedAnime(anime.id), status:'planned', rating:null, note:''}))) {
-    if (accountVersion !== authVersion) return
-    rememberDiscoveryDecision(anime, 'save')
-    const visibleCard = document.querySelector('.discover-card')
-    if (view === 'discover' && visibleCard?.dataset.animeId === anime.id) {
-      const sameCard = visibleCard === originalCard && discovery.filters === originalFilters
-      if (sameCard) discovery.displayedId = ''
-      const focused = document.activeElement?.dataset
-      const keepSaveFocus = sameCard && focused?.action === 'save-discovery' && focused.id === anime.id
-      catalogView(keepSaveFocus ? '[data-action="save-discovery"]' : '')
-      if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+  const filters = discovery.filters
+  const version = authVersion
+  const entry = normalizeEntry({ anime_id: anime.id, anime: savedAnime(anime.id), status: 'planned', rating: null, note: '' })
+  try {
+    if (!(await changeDiscoveryLibrary(entry))) {
+      if (version !== authVersion) return
+      if (session?.user) await refresh()
+      if (version === authVersion && view === 'discover') show(tr('Titul už byl v knihovně. Nic jsem nepřepsala.', 'The title was already in your watchlist. Nothing was overwritten.'))
+      return
     }
+    if (version !== authVersion) return
+    if (discovery.filters === filters) rememberDiscoveryDecision(anime, 'save', entry)
+    if (view === 'discover') {
+      const currentCard = document.querySelector('.discover-card')
+      const keepFocus = currentCard?.dataset.animeId === id && document.activeElement?.dataset.action === 'save-discovery'
+      if (discovery.displayedId === id) discovery.displayedId = ''
+      catalogView(keepFocus ? (available().length ? '[data-action="save-discovery"]' : '[data-action="undo-discovery"]') : '')
+      if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+    } else if (document.querySelector('dialog[open]')) redrawAfterDialog = true
+    else render()
     show(tr(anime.title + ' je v „Chci vidět“.', anime.title + ' was added to Plan to watch.'))
+  } catch {
+    if (version === authVersion) show(tr('Titul se nepodařilo přidat. Zkus to znovu.', "Couldn't add the title. Try again."), true)
   }
 }
 function wireSwipe() {
@@ -1064,7 +1155,9 @@ app.addEventListener('click', async (event) => {
     return
   }
   if (action === 'catalog-next' || action === 'catalog-retry') return loadDiscoveryPage(action)
+  if (action === 'undo-discovery') return undoDiscovery()
   if (action === 'reset-skipped') {
+    lastDiscoveryAction = null
     skipped.clear()
     recentDecisions.length = 0
     return catalogView('[data-action="skip"]')

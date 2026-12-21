@@ -30,9 +30,12 @@ export function renderLibrary(ctx) {
       copy('Zkusit znovu', 'Try again'))
   }
 
+  const seen = new Set()
   const records = entries.flatMap((entry) => {
     const anime = byId(entry.anime_id, entry.anime)
-    return anime ? [{ entry, anime }] : []
+    if (!anime || seen.has(anime.id)) return []
+    seen.add(anime.id)
+    return [{ entry, anime }]
   })
   const counts = new Map()
   for (const { entry } of records) counts.set(entry.status, (counts.get(entry.status) || 0) + 1)
@@ -64,7 +67,7 @@ export function renderLibrary(ctx) {
       copy('Zobrazit všechno', 'Show all'), discover)
   }
 
-  const items = visible.map(({ anime, entry }) => {
+  const renderRecord = ({ anime, entry }, heading, shortcut) => {
     const title = safe(anime.title)
     const rating = entry.rating == null ? '' : h('<span class="library-rating"><span class="library-sr-only">$0</span>$1/$2</span>',
       copy('Hodnocení: ', 'Rating: '), count(entry.rating), count(10))
@@ -84,11 +87,23 @@ export function renderLibrary(ctx) {
       safe(episodeProgressLabel(watched, total)), increment,
     ) : ''
     return h(
-      '<article class="anime-card library-record$9"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><h2 class="anime-title">$1</h2><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action">$10<button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="$7">$8</button></div></article>',
-      cover(anime), title, safe(statusLabel(entry.status)), safe(localizeGenre(anime.genre)), rating, note,
+      '<article class="anime-card library-record$9"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><$11 class="anime-title">$1</$11><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action">$10<button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="$7">$8</button></div>$12</article>',
+      cover(anime), title, safe(statusLabel(entry.status)), safe(localizeGenre(anime.genre)), rating, shortcut ? '' : note,
       safe(anime.id), h(copy('Upravit $0', 'Edit $0'), title), copy('Upravit', 'Edit'),
-      progress ? ' library-record-progress' : '', progress,
+      progress ? ' library-record-progress' : '', progress, heading, shortcut ? note : '',
     )
-  }).join('')
-  return header + toolbar + h('<div class="watchlist-grid library-list">$0</div>', items)
+  }
+  const gallery = (group, heading = 'h2', shortcut = false) => h('<div class="watchlist-grid library-list">$0</div>',
+    group.map(record => renderRecord(record, heading, shortcut)).join(''))
+  const continuing = filter === 'all' ? visible.filter(({ anime, entry }) =>
+    entry.status === 'watching' && (entry.watched_episodes ?? 0) < episodeProgressLimit(anime)).slice(0, 3) : []
+  if (!continuing.length) return header + toolbar + gallery(visible)
+
+  const continuedIds = new Set(continuing.map(({ anime }) => anime.id))
+  const remainder = visible.filter(({ anime }) => !continuedIds.has(anime.id))
+  const next = h('<section class="library-section library-continue" aria-labelledby="library-continue-title"><h2 id="library-continue-title">$0</h2>$1</section>',
+    copy('Pokračovat ve sledování', 'Continue watching'), gallery(continuing, 'h3', true))
+  const rest = remainder.length ? h('<section class="library-section library-remainder" aria-labelledby="library-remainder-title"><h2 id="library-remainder-title">$0</h2>$1</section>',
+    copy('Další anime v knihovně', 'More from your library'), gallery(remainder, 'h3')) : ''
+  return header + next + toolbar + rest
 }

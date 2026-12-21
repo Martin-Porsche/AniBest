@@ -162,6 +162,106 @@ function progressMigrationNeeded() {
   return Object.assign(new Error(tr("Ukládání postupu vyžaduje aktualizaci databáze.", "Saving episode progress requires a database update.")), { code: "PROGRESS_SCHEMA_REQUIRED" });
 }
 
+function discoveryRow(expectedUserId, entry) {
+  const id = entry?.anime_id;
+  if (typeof expectedUserId !== "string" || !expectedUserId ||
+      typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(id) ||
+      entry.status !== "planned" || entry.rating != null || (entry.note ?? "") !== "" ||
+      entry.watched_episodes != null) {
+    throw new TypeError("Invalid discovery entry.");
+  }
+  const anime = normalizeCatalogAnime(entry.anime);
+  if (id.startsWith("kitsu-") && anime?.id !== id) {
+    throw new TypeError("Discovery save requires its catalog snapshot.");
+  }
+  return {
+    user_id: expectedUserId,
+    anime_id: id,
+    status: "planned",
+    rating: null,
+    note: "",
+    ...(anime?.id === id ? { anime } : {}),
+  };
+}
+
+function discoveryRequestFailed(code = "DISCOVERY_SAVE_FAILED") {
+  return Object.assign(
+    new Error(tr("Změnu v seznamu se nepodařilo potvrdit.", "Could not confirm the watchlist change.")),
+    { code },
+  );
+}
+
+async function discoveryMutation(expectedUserId, entry, undo) {
+  const row = discoveryRow(expectedUserId, entry);
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(discoveryRequestFailed());
+    }, 10000);
+  });
+  try {
+    // The SDK lookup cannot be interrupted, but its eventual result cannot start a late mutation.
+    return await Promise.race([fetchDiscoveryMutation(row, undo, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchDiscoveryMutation(row, undo, signal) {
+  const { data: current, error } = await requireClient().auth.getSession();
+  if (signal.aborted || error) throw discoveryRequestFailed();
+  const session = current?.session;
+  if (session?.user?.id !== row.user_id || !session.access_token) {
+    throw discoveryRequestFailed("DISCOVERY_ACCOUNT_CHANGED");
+  }
+  // Capture the same account's token, even if the SDK session switches before transport starts.
+  const url = new URL("rest/v1/" + table, endpoint.endsWith("/") ? endpoint : endpoint + "/");
+  url.searchParams.set("select", "user_id,anime_id");
+  const headers = { apikey: configuredKey, Authorization: "Bearer " + session.access_token };
+  const options = {
+    method: undo ? "DELETE" : "POST", cache: "no-store", credentials: "omit", redirect: "error",
+    referrerPolicy: "no-referrer", headers, signal,
+  };
+  if (undo) {
+    // All predicates are part of the one conditional DELETE; a concurrent edit must not be overwritten.
+    url.searchParams.set("user_id", "eq." + row.user_id);
+    url.searchParams.set("anime_id", "eq." + row.anime_id);
+    url.searchParams.set("status", "eq.planned");
+    url.searchParams.set("rating", "is.null");
+    url.searchParams.set("note", "eq.");
+    url.searchParams.set("watched_episodes", "is.null");
+    url.searchParams.set("anime", row.anime ? "eq." + JSON.stringify(row.anime) : "is.null");
+    headers.Prefer = "return=representation";
+  } else {
+    url.searchParams.set("on_conflict", "user_id,anime_id");
+    headers.Prefer = "resolution=ignore-duplicates,return=representation,missing=default";
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(row);
+  }
+  let response;
+  let payload;
+  try {
+    response = await fetch(url, options);
+    payload = await response.json();
+  } catch {
+    throw discoveryRequestFailed();
+  }
+  if (!response.ok) {
+    if (missingProgressColumn(payload) || missingSnapshotColumn(payload)) {
+      throw discoveryRequestFailed("DISCOVERY_SCHEMA_REQUIRED");
+    }
+    throw discoveryRequestFailed();
+  }
+  if (!Array.isArray(payload)) throw discoveryRequestFailed();
+  if (payload.length === 0) return false;
+  if (payload.length !== 1 || payload[0]?.user_id !== row.user_id || payload[0]?.anime_id !== row.anime_id) {
+    throw discoveryRequestFailed();
+  }
+  return true;
+}
+
 async function loadEntries(sdk, userId, columns) {
   const entries = [];
   let afterId = null;
@@ -320,6 +420,14 @@ export const sync = {
     if (error) throw error;
   },
 
+
+  async saveDiscovery(userId, entry) {
+    return discoveryMutation(userId, entry, false);
+  },
+
+  async undoDiscoverySave(userId, entry) {
+    return discoveryMutation(userId, entry, true);
+  },
 
   async incrementProgress(userId, animeId, maxEpisodes = null) {
     if (typeof userId !== "string" || !userId || typeof animeId !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(animeId) ||
