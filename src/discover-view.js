@@ -14,16 +14,18 @@ function episodeText(episodes) {
 }
 
 export function renderDiscover({ available, loading, remoteReady, isSignedIn, skippedCount, catalogStatus,
-  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction }) {
+  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction, loadingNext }) {
   const anime = available[0]
   const hasCard = anime && !loading && (!isSignedIn || remoteReady)
+  const placeholder = !hasCard && loadingNext && catalogStatus === 'loading' &&
+    !['catalog-next', 'catalog-retry'].includes(pendingAction) && !loading && (!isSignedIn || remoteReady)
   const attribution = useDemo
     ? tr('Testovací katalog', 'Demo catalog')
     : h('$0 <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a>', tr('Katalog a plakáty:', 'Catalog and posters:'))
   const intro = h(
     '<header class="discover-intro"><div class="discover-heading"><h1 class="page-title" tabindex="-1">$0</h1><p class="discover-catalog catalog-attribution">$1</p></div>$2</header>',
     tr('Objevovat', 'Discover'), attribution,
-    hasCard ? h('<p class="discover-gesture" id="discover-gesture">$0</p>',
+    hasCard || placeholder ? h('<p class="discover-gesture" id="discover-gesture">$0</p>',
       tr('Tahem doleva přeskočíš, doprava uložíš.', 'Swipe left to skip, right to save.')) : '',
   )
   const panel = renderCatalogFilters(filters, 'discover', { open: filtersOpen })
@@ -44,6 +46,10 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
   const next = h('<button class="button button-secondary" type="button" data-action="catalog-next">$0</button>', tr('Načíst další tituly', 'Load more titles'))
   const repeat = skippedCount ? h('<button class="button button-ghost" type="button" data-action="reset-skipped">$0</button>',
     tr('Ukázat přeskočené znovu', 'Show skipped titles again')) : ''
+  if (placeholder) {
+    return view(h('<div class="discover-stage" aria-hidden="true"><article class="discover-card discover-card-loading"><div class="discover-art"><span class="discover-emblem"></span></div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text"></span></p><h2 class="anime-title"></h2><p class="discover-description">$0</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" disabled>$1<span>$2</span></button><button class="button button-primary" type="button" disabled><span>$3</span>$4</button></div>$5',
+      tr('Načítám další tituly.', 'Loading more titles.'), arrowLeft, tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), arrowRight, undo), true)
+  }
   if (!anime) {
     if (catalogStatus === 'idle' || catalogStatus === 'loading') {
       const pending = ['catalog-next', 'catalog-retry'].includes(pendingAction)
@@ -84,10 +90,12 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
       ? tr('Pořadí reaguje na tvoji knihovnu a poslední volby.', 'This order adapts to your library and recent choices.')
       : tr('Zkus něco uložit nebo přeskočit. Výběr se přizpůsobí.', 'Save or skip titles to shape what comes next.')) : ''
   const description = localizeSynopsis(anime)
-  const synopsis = description
-    ? h('<details class="catalog-synopsis"><summary>$0</summary><p>$1</p></details>', tr('Celý popis', 'Full description'), safe(description)) : ''
+  const synopsis = h('<details class="catalog-synopsis"><summary>$0</summary><p><strong>$1</strong></p>$3<p>$2</p></details>',
+    tr('Podrobnosti o anime', 'Anime details'), safe(anime.title),
+    safe(description || tr('Popis není k dispozici.', 'No description available.')),
+    metadata ? h('<p>$0</p>', safe(metadata)) : '')
   return view(h(
-    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta">$5$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1">$8<span>$14</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1"><span>$15</span>$9</button></div>$16$13$10$11',
+    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text">$5</span>$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1">$8<span>$14</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1"><span>$15</span>$9</button></div>$16$13$10$11',
     artwork ? ' has-catalog-poster' : '', safe(anime.id), artwork ? ' catalog-discovery-art' : '', tone, artwork,
     safe(metadata), safe(anime.title), safe(description || tr('Popis není k dispozici.', 'No description available.')),
     arrowLeft, arrowRight, synopsis, notice, renderCatalogAge(anime.ageRating), ranking,

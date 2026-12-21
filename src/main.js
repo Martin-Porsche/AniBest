@@ -158,7 +158,7 @@ function discover() {
   const { items, useDemo, personalized } = currentDiscoveryDeck()
   if (!loading && (!session?.user || remoteReady)) discovery.displayedId = items[0]?.id ?? ''
   return renderDiscover({ available: items, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
-    catalogStatus: discovery.status, useDemo, lastAction: lastDiscoveryAction?.action, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
+    catalogStatus: discovery.status, useDemo, loadingNext: discovery.page > 0, lastAction: lastDiscoveryAction?.action, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
 }
 function catalogFeedback(message) {
   const status = document.querySelector('#catalog-feedback')
@@ -176,7 +176,8 @@ function catalogView(focus) {
   const focusedGenre = activeAction === 'discover-genre' && catalogFilters.genre.includes(focused.dataset.id) ? focused.dataset.id : ''
   const target = focus || (focusedGenre ? genreButton(focusedGenre) : focusedFilter && Object.hasOwn(defaultCatalogFilters, focusedFilter) ? '[data-catalog-filter="' + focusedFilter + '"]' :
     activeAction ? '[data-action="' + activeAction + '"]' : inView && focused.matches('[data-catalog-filter-toggle]') ? '[data-catalog-filter-toggle]' :
-    inView && focused.matches('.catalog-attribution a') ? '.catalog-attribution a' : inView && focused.id === 'discover-title' ? '#discover-title' : '')
+    inView && focused.matches('.catalog-attribution a') ? '.catalog-attribution a' :
+    inView && focused.matches('.catalog-synopsis summary') ? '.catalog-synopsis summary' : inView && focused.id === 'discover-title' ? '#discover-title' : '')
   const template = document.createElement('template')
   template.innerHTML = discover()
   current.replaceWith(template.content)
@@ -274,10 +275,11 @@ function render() {
   }
   retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+  const feedback = '<p id="feedback" class="status-message" role="status" aria-atomic="true"></p>'
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1">$5$2$6</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', tr(...label))).join(''),
     session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
-    view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'))
+    view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'), view === 'library' ? feedback : '', view === 'discover' ? feedback : '')
   document.title = tr(...tabs[view]) + ' · AniBest'
   if (busy || uncertainProgress.size) setBusy(busy)
   if (view === 'discover') {
@@ -971,8 +973,10 @@ async function discoveryAction(action, id) {
     skipped.set(anime.id, anime)
     rememberDiscoveryDecision(anime, 'skip')
     discovery.displayedId = ''
-    catalogView(available().length ? '[data-action="skip"]' : '[data-action="undo-discovery"]')
-    if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+    const hasNext = available().length > 0
+    const focus = hasNext ? '[data-action="skip"]' : '[data-action="undo-discovery"]'
+    if (!hasNext && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage('', focus)
+    else catalogView(focus)
     return
   }
   const filters = discovery.filters
@@ -991,17 +995,19 @@ async function discoveryAction(action, id) {
       const currentCard = document.querySelector('.discover-card')
       const keepFocus = currentCard?.dataset.animeId === id && document.activeElement?.dataset.action === 'save-discovery'
       if (discovery.displayedId === id) discovery.displayedId = ''
-      catalogView(keepFocus ? (available().length ? '[data-action="save-discovery"]' : '[data-action="undo-discovery"]') : '')
-      if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
+      const hasNext = available().length > 0
+      const focus = keepFocus ? (hasNext ? '[data-action="save-discovery"]' : '[data-action="undo-discovery"]') : ''
+      if (!hasNext && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage('', focus)
+      else catalogView(focus)
     } else if (document.querySelector('dialog[open]')) redrawAfterDialog = true
     else render()
-    show(tr(anime.title + ' je v „Chci vidět“.', anime.title + ' was added to Plan to watch.'))
+    show(tr('Přidáno do seznamu Chci vidět.', 'Added to Plan to watch.'))
   } catch {
     if (version === authVersion) show(tr('Titul se nepodařilo přidat. Zkus to znovu.', "Couldn't add the title. Try again."), true)
   }
 }
 function wireSwipe() {
-  const card = document.querySelector('.discover-card')
+  const card = document.querySelector('.discover-card[data-anime-id]')
   if (!card) return
   let start
   card.addEventListener('pointerdown', (event) => {

@@ -11,6 +11,7 @@ V **Objevovat** vyber téma tlačítkem nad kartou: Isekai, Romcom, School Life,
 
 V **Objevovat** je výchozí řazení **Pro tebe**. Zohledňuje žánry z knihovny, stav sledování a hodnocení. Přeskočení je slabší signál a platí jen v aktuální relaci. Bez historie se míchají známé a novější tituly z Kitsu. V každé nové relaci se výběr může lišit; během procházení aktuální karta neskáče. Uložení má okamžitý vliv, přeskočení je slabší signál. Můžeš také vybrat nepřizpůsobené řazení podle popularity, data vydání nebo hodnocení Kitsu. Věkové a žánrové filtry platí ve všech režimech.
 
+Při přeskočení nebo uložení má další karta při stejné šířce stejnou výšku. Celý název a popis najdeš v **Podrobnosti o anime** (**Anime details**) pod tlačítky.
 
 ## Katalog a výpadky připojení
 

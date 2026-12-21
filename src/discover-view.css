@@ -1,3 +1,6 @@
+/* Status and detail content must not change card width by toggling the scrollbar. */
+:root:has(.discover-view) { scrollbar-gutter: stable; }
+
 .discover-view {
   display: grid;
   gap: 8px;
@@ -47,19 +50,19 @@
 .discover-view .discover-card {
   display: grid;
   min-inline-size: 0;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, .34fr) minmax(0, 1fr);
   touch-action: pan-y pinch-zoom;
 }
 
 .discover-art {
   position: relative;
   display: grid;
-  min-block-size: clamp(64px, 17vw, 108px);
+  min-block-size: 0;
   place-items: center;
   overflow: hidden;
-  border-block-end: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   background: #35343b;
-  background: color-mix(in srgb, var(--discover-tone) 32%, var(--surface));
+  background: color-mix(in srgb, var(--discover-tone, #586f75) 32%, var(--surface));
 }
 
 .discover-art::before {
@@ -96,27 +99,57 @@
 
 .discover-content {
   display: grid;
-  align-content: center;
+  align-content: start;
   gap: 5px;
   min-inline-size: 0;
   padding: clamp(12px, 3.3vw, 22px);
 }
 
+.discover-content .catalog-title-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0 6px;
+  block-size: calc(1.35em + 6px);
+  block-size: calc(1lh + 6px);
+  line-height: 1.35;
+}
+
+.discover-meta-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Reserve whole, scalable lines, independent of title or synopsis length. */
+.discover-content :is(.anime-title, .discover-description) {
+  display: -webkit-box;
+  min-inline-size: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .discover-content .anime-title {
+  block-size: 2.4em;
+  block-size: 2lh;
   font-size: clamp(1.2rem, 4vw, 1.7rem);
   line-height: 1.2;
   letter-spacing: -.02em;
+  text-wrap: wrap;
 }
 
-.discover-content .anime-meta { line-height: 1.35; }
-
-.discover-description {
-  margin-block-start: 2px;
+.discover-content .discover-description {
+  block-size: 2.9em;
+  block-size: 2lh;
   color: var(--foreground);
   font-size: .925rem;
   line-height: 1.45;
-  overflow-wrap: anywhere;
 }
+
+.discover-card-loading .discover-content .discover-description { color: var(--muted); }
 
 .discover-view .discover-actions {
   display: grid;
@@ -141,10 +174,10 @@
   .discover-stage { overflow: visible; }
   .discover-view .discover-card { grid-template-columns: minmax(9rem, .34fr) minmax(0, 1fr); }
 
-  .discover-art {
-    min-block-size: 150px;
-    border-block-end: 0;
-    border-inline-end: 1px solid var(--line);
+  .discover-content .discover-description {
+    block-size: 5.8em;
+    block-size: 4lh;
+    -webkit-line-clamp: 4;
   }
 
   .discover-emblem { inline-size: 42px; }
