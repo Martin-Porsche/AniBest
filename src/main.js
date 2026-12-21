@@ -4,12 +4,12 @@ import './catalog-posters.css'
 import { renderLibrary } from './library-view.js'
 import { renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
-import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry } from './domain.js'
+import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry, normalizeWatchedEpisodes, episodeProgressLimit } from './domain.js'
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
 import { rankRecommendations } from './recommendations.js'
-import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre } from './i18n.js'
+import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
 
 const app = document.querySelector('#app')
 const guestKey = 'anibest:demo:v1'
@@ -38,6 +38,7 @@ let filter = 'all'
 let editId = ''
 let search = ''
 const skipped = new Map()
+const uncertainProgress = new Set()
 const recentDecisions = []
 let loading = false
 let busy = false
@@ -233,7 +234,7 @@ function render() {
     session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
     view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'))
   document.title = tr(...tabs[view]) + ' · AniBest'
-  if (busy) setBusy(true)
+  if (busy || uncertainProgress.size) setBusy(busy)
   if (view === 'discover') {
     restoreGenreScroll()
     wireSwipe()
@@ -246,13 +247,13 @@ function rerender(focus) {
 }
 function setBusy(next) {
   busy = next
-  document.querySelectorAll('[data-action="save-discovery"],[data-action="skip"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
+  document.querySelectorAll('[data-action="increment-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.has(btn.dataset.id))) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
 }
 function updateEntries(entry, deleteId, from = entries) {
   const id = deleteId || entry.anime_id
   return [...(entry ? [entry] : []), ...from.filter((item) => item.anime_id !== id)]
 }
-async function mutate(entry, deleteId) {
+async function mutate(entry, deleteId, writeProgress = false) {
   if (busy || loading || (session?.user && !remoteReady)) return false
   const userId = session?.user?.id
   const accountVersion = authVersion
@@ -261,26 +262,84 @@ async function mutate(entry, deleteId) {
   if (progress) progress.textContent = tr('Ukládám…', 'Saving…')
   else show(tr('Ukládám…', 'Saving…'))
   ++loadVersion
-  const next = updateEntries(entry, deleteId, userId ? entries : guestEntries())
+  const current = userId ? entries : guestEntries()
+  const existing = entry && current.find((item) => item.anime_id === entry.anime_id)
+  const next = updateEntries(entry && !writeProgress ? { ...entry, watched_episodes: existing?.watched_episodes ?? null } : entry, deleteId, current)
   try {
     if (userId) {
       if (deleteId) await sync.remove(userId, deleteId)
-      else await sync.save(userId, entry)
+      else {
+        const { watched_episodes, ...record } = entry
+        await sync.save(userId, writeProgress ? { ...record, watched_episodes } : record)
+      }
     } else {
       localStorage.setItem(guestKey, JSON.stringify(next))
     }
     if (accountVersion === authVersion) { entries = next; return true }
     return false
-  } catch {
+  } catch (error) {
     if (accountVersion !== authVersion) return false
     const box = document.querySelector('#editor[open] [data-edit-message]')
-    const message = tr('Změnu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save the change. Try again.')
+    const message = error?.code === 'PROGRESS_SCHEMA_REQUIRED' ? error.message : tr('Změnu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save the change. Try again.')
     if (box) box.textContent = message
     else show(message, true)
     return false
   } finally { if (accountVersion === authVersion) setBusy(false) }
 }
+async function incrementProgress(id) {
+  if (busy || loading || (session?.user && !remoteReady)) return
+  if (uncertainProgress.has(id)) {
+    show(tr('Obnov stránku, než znovu přičteš díl.', 'Reload the page before adding another episode.'), true)
+    return
+  }
+  const userId = session?.user?.id
+  const accountVersion = authVersion
+  const current = userId ? entries : guestEntries()
+  const entry = current.find((item) => item.anime_id === id)
+  const anime = byId(id, entry?.anime)
+  if (entry?.status !== 'watching' || !anime) return
+  const limit = episodeProgressLimit(anime)
+  if ((entry.watched_episodes ?? 0) >= limit) return
+  const action = '[data-action="increment-progress"][data-id="' + CSS.escape(id) + '"]'
+  const edit = '[data-action="edit"][data-id="' + CSS.escape(id) + '"]'
+  setBusy(true)
+  ++loadVersion
+  try {
+    const next = userId ? await sync.incrementProgress(userId, id, limit) : (entry.watched_episodes ?? 0) + 1
+    if (accountVersion !== authVersion) return
+    const updated = current.map((item) => item.anime_id === id ? { ...item, watched_episodes: next } : item)
+    if (!userId) localStorage.setItem(guestKey, JSON.stringify(updated))
+    entries = updated
+    if (view === 'library') {
+      const button = document.querySelector(action)
+      const row = button?.closest('.library-progress')
+      if (row) {
+        const total = anime.episodes === limit ? limit : null
+        const format = new Intl.NumberFormat(currentLocale)
+        row.querySelector('.library-progress-count strong').textContent =
+          total === null ? format.format(next) : format.format(next) + ' / ' + format.format(total)
+        row.querySelector('.library-progress-count .library-sr-only').textContent = episodeProgressLabel(next, total)
+        if (next >= limit) {
+          if (document.activeElement === button) document.querySelector(edit)?.focus({ preventScroll: true })
+          button.disabled = true
+        }
+        show(anime.title + ': ' + episodeProgressLabel(next, total))
+      }
+    }
+  } catch (error) {
+    if (accountVersion === authVersion) {
+      if (userId) uncertainProgress.add(id)
+      show(error?.code === 'PROGRESS_SCHEMA_REQUIRED' ? error.message : userId ? tr('Uložení dílu se nepodařilo potvrdit. Než to zkusíš znovu, obnov stránku.',
+        "Couldn't confirm the episode was saved. Reload the page before trying again.") :
+        tr('Díl se nepodařilo uložit. Zkus to znovu.', "Couldn't save the episode. Try again."), true)
+    }
+  } finally {
+    if (accountVersion === authVersion) setBusy(false)
+  }
+}
+
 async function refresh(full = false) {
+
   const userId = session?.user?.id
   if (!userId || busy || loading) return
   const ticket = ++loadVersion
@@ -291,6 +350,8 @@ async function refresh(full = false) {
     const checked = next.map(normalizeEntry)
     const changed = !remoteReady || JSON.stringify(checked) !== JSON.stringify(entries)
     entries = checked
+    uncertainProgress.clear()
+    setBusy(false)
     remoteReady = true
     const active = document.querySelector('dialog[open]')
     loading = false
@@ -334,6 +395,7 @@ function setSession(next, event) {
   busy = false
   redrawAfterDialog = false
   skipped.clear()
+  uncertainProgress.clear()
   recentDecisions.length = 0
   cancelDiscoveryRequest()
   resetDiscoveryDeck()
@@ -441,7 +503,7 @@ function editor(id = '') {
   dialog.setAttribute('aria-describedby', 'editor-description')
   dialog.innerHTML = h(`<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">${tr('Zavřít', 'Close')}</button></header><div class="editor-catalog" data-title-search><label class="field">${tr('Název anime', 'Anime title')}<input type="search" id="title-search" placeholder="${tr('Např. Naruto', 'E.g. Naruto')}" maxlength="100" autocomplete="off"></label><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>${tr('Katalog Kitsu', 'Kitsu catalog')}</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">${tr('Zkusit Kitsu znovu', 'Retry Kitsu')}</button><p class="catalog-attribution">${tr('Data a plakáty:', 'Catalog and posters:')} <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>`,
     id ? tr('Upravit záznam', 'Edit entry') : tr('Zapsat anime', 'Add anime'),
-    id ? tr('Změň stav, hodnocení nebo svou poznámku.', 'Change the status, rating, or note.') : tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.'), renderCatalogFilters(filters, 'search'))
+    id ? tr('Změň stav, počet zhlédnutých dílů, hodnocení nebo poznámku.', 'Change the status, episodes watched, rating, or note.') : tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.'), renderCatalogFilters(filters, 'search'))
   renderEntryFields()
   dialog.showModal()
   dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
@@ -465,16 +527,21 @@ function renderEntryFields() {
   form.hidden = false
   form.querySelector('[data-edit-message]').textContent = ''
   const record = entries.find((entry) => entry.anime_id === editId)
-  const values = editorDrafts.get(dialog).get(editId) ?? record
-  description.textContent = record ? tr('Změň stav, hodnocení nebo svou poznámku.', 'Change the status, rating, or note.') : tr('Zvol stav a případně doplň hodnocení.', 'Choose a status and add an optional rating.')
+  const draft = editorDrafts.get(dialog).get(editId)
+  const values = draft ?? record
+  const progressBaseline = draft?.progressBaseline ?? record?.watched_episodes ?? ""
+  const editorProgress = draft?.watched_episodes ?? record?.watched_episodes ?? ""
+  const maxProgress = Math.max(episodeProgressLimit(anime), record?.watched_episodes ?? 0)
+  description.textContent = record ? tr('Změň stav, počet zhlédnutých dílů, hodnocení nebo poznámku.', 'Change the status, episodes watched, rating, or note.') : tr('Zvol stav a případně doplň hodnocení.', 'Choose a status and add an optional rating.')
   const options = Object.keys(statuses).map((id) => h('<option value="$0"$1>$2</option>',
     id, id === (values?.status || 'completed') ? ' selected' : '', safe(statusLabel(id)))).join('')
-  box.innerHTML = h(`<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">${tr('Stav', 'Status')}<select name="status">$3</select></label><div class="field"><label for="editor-rating">${tr('Hodnocení', 'Rating')} <small class="editor-optional">${tr('nepovinné', 'optional')}</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">${tr('Od 1 do 10', 'From 1 to 10')}</small></div><label class="field editor-notes"><span>${tr('Poznámka', 'Note')} <small class="editor-optional">${tr('nepovinná', 'optional')}</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7`,
+  box.innerHTML = h(`<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">${tr('Stav', 'Status')}<select name="status">$3</select></label><div class="field"><label for="editor-rating">${tr('Hodnocení', 'Rating')} <small class="editor-optional">${tr('nepovinné', 'optional')}</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">${tr('Od 1 do 10', 'From 1 to 10')}</small></div><label class="field"><span>$8</span><input type="number" name="watched_episodes" min="0" max="$9" step="1" inputmode="numeric" value="$10" data-initial-progress="$11"></label><label class="field editor-notes"><span>${tr('Poznámka', 'Note')} <small class="editor-optional">${tr('nepovinná', 'optional')}</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7`,
     safe(anime.title), safe(editorMetadata(anime)),
     dialog.dataset.mode === 'add' ? h('<button type="button" class="button button-ghost" data-action="change-title">$0</button>', tr('Vybrat jiný titul', 'Choose a different title')) : '',
     options, safe(values?.rating ?? ''), safe(values?.note ?? ''),
     record ? tr('Uložit změny', 'Save changes') : tr('Přidat do knihovny', 'Add to library'),
-    record ? h('<div class="editor-remove"><p class="editor-meta">$0</p><button type="button" class="button button-ghost" data-action="remove">$1</button></div>', tr('Odebráním se smaže i hodnocení a poznámka.', 'Removing this entry also deletes your rating and note.'), tr('Odebrat z knihovny', 'Remove from library')) : '')
+    record ? h('<div class="editor-remove"><p class="editor-meta">$0</p><button type="button" class="button button-ghost" data-action="remove">$1</button></div>', tr('Odebráním se smaže i hodnocení a poznámka.', 'Removing this entry also deletes your rating and note.'), tr('Odebrat z knihovny', 'Remove from library')) : '',
+    tr('Zhlédnuté díly', 'Episodes watched'), maxProgress, safe(editorProgress), safe(progressBaseline))
 }
 function account({ email = '', focus = '' } = {}) {
   const dialog = document.querySelector('#account')
@@ -677,6 +744,7 @@ app.addEventListener('click', async (event) => {
   }
   if (action === 'close') return btn.closest('dialog').close()
   if (action === 'refresh') return refresh(true)
+  if (action === 'increment-progress') return incrementProgress(id)
   if (action === 'filter') { filter = id; return rerender('[data-action="filter"][aria-pressed=true]') }
   if (action === 'add' || action === 'edit') {
     if (loading || busy || (session?.user && !remoteReady)) {
@@ -697,7 +765,11 @@ app.addEventListener('click', async (event) => {
     if (!dialog || busy) return
     if (action === 'change-title') {
       const fields = new FormData(dialog.querySelector('#entry-form'))
-      editorDrafts.get(dialog).set(editId, { status: fields.get('status'), rating: fields.get('rating'), note: fields.get('note') })
+      const progressInput = dialog.querySelector('[name=watched_episodes]')
+      const watched = fields.get('watched_episodes')
+      const baseline = progressInput?.dataset.initialProgress
+      editorDrafts.get(dialog).set(editId, { status: fields.get('status'), rating: fields.get('rating'), note: fields.get('note'),
+        ...(baseline !== undefined && watched !== baseline ? { watched_episodes: watched, progressBaseline: baseline } : {}) })
     }
     editId = ''
     const input = dialog.querySelector('#title-search')
@@ -749,8 +821,22 @@ app.addEventListener('submit', async (event) => {
   if (form.id === 'entry-form' && editId) {
     const data = new FormData(form)
     const note = data.get('note')
+    const progressInput = form.elements.namedItem('watched_episodes')
+    const progressValue = data.get('watched_episodes')
+    let writeProgress = Boolean(progressInput && progressValue !== progressInput.dataset.initialProgress)
+    let watched_episodes = null
+    if (writeProgress) {
+      try {
+        watched_episodes = normalizeWatchedEpisodes(progressValue)
+        writeProgress = watched_episodes !== normalizeWatchedEpisodes(progressInput.dataset.initialProgress)
+        if (writeProgress && watched_episodes !== null && watched_episodes > Number(progressInput.max)) throw new RangeError()
+      } catch {
+        form.querySelector('[data-edit-message]').textContent = tr('Zadej platný počet zhlédnutých dílů.', 'Enter a valid number of watched episodes.')
+        return
+      }
+    }
     let entry
-    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note}) }
+    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note,...(writeProgress ? { watched_episodes } : {})}) }
     catch (error) {
       const noteTooLong = typeof note === 'string' && note.trim().length > 1000
       const message = noteTooLong ? tr('Poznámka může mít nejvýše 1 000 znaků.', 'Your note can be at most 1,000 characters.') :
@@ -759,7 +845,7 @@ app.addEventListener('submit', async (event) => {
       form.querySelector('[data-edit-message]').textContent = message
       return
     }
-    if (await mutate(entry)) { filter = 'all'; rerender('.page-title'); show(tr('Záznam je uložený.', 'Entry saved.')) }
+    if (await mutate(entry, undefined, writeProgress)) { filter = 'all'; rerender('.page-title'); show(tr('Záznam je uložený.', 'Entry saved.')) }
   }
   if (form.id === 'login-form' && !loginBusy) {
     const button = form.querySelector('button')

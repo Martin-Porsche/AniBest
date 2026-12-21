@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
-import { normalizeCatalogAnime } from "./domain.js";
-import { normalizeLocale } from "./i18n.js";
+import { normalizeCatalogAnime, normalizeWatchedEpisodes } from "./domain.js";
+import { normalizeLocale, tr } from "./i18n.js";
 
 function publicApiKey(key) {
   if (/^sb_publishable_[A-Za-z0-9_-]{16,}$/.test(key)) return true;
@@ -51,6 +51,8 @@ const client = configuredClient();
 const table = "watchlist";
 const legacyColumns = "anime_id,status,rating,note";
 const snapshotColumns = legacyColumns + ",anime";
+const progressColumn = "watched_episodes";
+const progressRpc = "increment_watch_progress";
 const pageSize = 500;
 
 function requireClient() {
@@ -60,6 +62,14 @@ function requireClient() {
 
 function missingSnapshotColumn(error) {
   return ["42703", "PGRST204"].includes(error?.code) && /\banime\b/i.test(error?.message ?? "");
+}
+
+function missingProgressColumn(error) {
+  return ["42703", "PGRST204"].includes(error?.code) && /\bwatched_episodes\b/i.test(error?.message ?? "");
+}
+
+function progressMigrationNeeded() {
+  return Object.assign(new Error(tr("Ukládání postupu vyžaduje aktualizaci databáze.", "Saving episode progress requires a database update.")), { code: "PROGRESS_SCHEMA_REQUIRED" });
 }
 
 async function loadEntries(sdk, userId, columns) {
@@ -151,12 +161,19 @@ export const sync = {
 
   async load(userId) {
     const sdk = requireClient();
-    try {
-      return await loadEntries(sdk, userId, snapshotColumns);
-    } catch (error) {
-      // Older database deployments can still read their original watchlist.
-      if (!missingSnapshotColumn(error)) throw error;
-      return loadEntries(sdk, userId, legacyColumns);
+    let hasSnapshot = true;
+    let hasProgress = true;
+    for (;;) {
+      const columns = (hasSnapshot ? snapshotColumns : legacyColumns) + (hasProgress ? "," + progressColumn : "");
+      try {
+        const entries = await loadEntries(sdk, userId, columns);
+        return hasProgress ? entries : entries.map((entry) => ({ ...entry, watched_episodes: null }));
+      } catch (error) {
+        // Retry only for the two optional columns when reading an older deployment.
+        if (hasProgress && missingProgressColumn(error)) hasProgress = false;
+        else if (hasSnapshot && missingSnapshotColumn(error)) hasSnapshot = false;
+        else throw error;
+      }
     }
   },
 
@@ -168,6 +185,10 @@ export const sync = {
       rating: entry.rating ?? null,
       note: entry.note ?? "",
     };
+    // A metadata-only edit must not resend progress last seen on this device.
+    if (Object.hasOwn(entry, progressColumn) && entry.watched_episodes !== undefined) {
+      changes.watched_episodes = normalizeWatchedEpisodes(entry.watched_episodes);
+    }
     if (entry.anime_id.startsWith("kitsu-") && anime?.id !== entry.anime_id) {
       // A metadata-less edit may keep an existing snapshot, but must not create an orphan.
       const { data, error } = await sdk.from(table).update(changes)
@@ -175,6 +196,7 @@ export const sync = {
         .eq("anime_id", entry.anime_id)
         .select("anime_id")
         .maybeSingle();
+      if (Object.hasOwn(changes, progressColumn) && missingProgressColumn(error)) throw progressMigrationNeeded();
       if (error) throw error;
       if (!data) throw new Error("Tenhle titul nejdřív načti v katalogu, aby se uložil i jeho název a obal.");
       return;
@@ -185,12 +207,34 @@ export const sync = {
       onConflict: "user_id,anime_id",
       defaultToNull: false,
     });
+    if (Object.hasOwn(changes, progressColumn) && missingProgressColumn(error)) throw progressMigrationNeeded();
     if (row.anime && missingSnapshotColumn(error)) {
       throw new Error("Ukládání titulů z katalogu vyžaduje aktualizaci databáze.");
     }
     if (error) throw error;
   },
 
+
+  async incrementProgress(userId, animeId, maxEpisodes = null) {
+    if (typeof userId !== "string" || !userId || typeof animeId !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(animeId) ||
+        (maxEpisodes !== null && (!Number.isInteger(maxEpisodes) || maxEpisodes < 1 || maxEpisodes > 9999))) {
+      throw new TypeError(tr("Neplatné anime nebo počet epizod.", "Invalid anime or episode limit."));
+    }
+    const { data, error } = await requireClient().rpc(progressRpc, {
+      p_expected_user_id: userId,
+      p_anime_id: animeId,
+      p_max_episodes: maxEpisodes,
+    });
+    if (missingProgressColumn(error) ||
+        (["42883", "PGRST202"].includes(error?.code) && /\bincrement_watch_progress\b/i.test(error?.message ?? ""))) {
+      throw progressMigrationNeeded();
+    }
+    if (error) throw error;
+    if (!Number.isInteger(data) || data < 0 || data > 9999) {
+      throw new Error(tr("Uložený postup se nepodařilo ověřit.", "Could not verify the saved episode progress."));
+    }
+    return data;
+  },
 
   async remove(userId, animeId) {
     const { error } = await requireClient().from(table).delete()

@@ -52,3 +52,11 @@ const demoSynopses = new Map([
 ])
 
 export const localizeSynopsis = (anime) => (currentLocale === 'en' ? demoSynopses.get(anime?.id) : undefined) ?? anime?.description ?? ''
+
+export function episodeProgressLabel(watched, total) {
+  const numbers = new Intl.NumberFormat(currentLocale)
+  const seen = numbers.format(watched)
+  if (total == null) return tr('Zhlédnuté díly: ' + seen, 'Episodes watched: ' + seen)
+  const all = numbers.format(total)
+  return tr('Zhlédnuté díly: ' + seen + ' z ' + all, 'Episodes watched: ' + seen + ' of ' + all)
+}

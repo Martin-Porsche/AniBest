@@ -42,3 +42,9 @@ Ověření: `npm test` a `npm run build`.
 ## Jazyk aplikace
 
 V nabídce účtu lze přepnout **English / Čeština**. Výchozí je angličtina. Nepřihlášeným se volba uloží v aktuálním prohlížeči; přihlášeným do jejich profilu Supabase pod `anibest_locale`. Nejde o oprávnění a změna nemění knihovnu ani přihlášení. Názvy tematických tlačítek zůstávají anglické v obou jazycích. Zdrojová data katalogu a uživatelské poznámky se automaticky nepřekládají.
+
+## Počítadlo epizod
+
+U rozkoukaného titulu v knihovně přičte tlačítko **+1** jeden díl. Počet lze opravit v **Upravit**. Dosažení poslední epizody stav automaticky nemění. Pokud katalog celkový počet nezná, zobrazuje se jen počet zhlédnutých dílů.
+
+Pro počítadlo v přihlášeném účtu aplikuj po migraci katalogu také `supabase/migrations/202612200003_episode_progress.sql` před nasazením této verze webu. Bez přihlášení je postup uložen jen v aktuálním prohlížeči.

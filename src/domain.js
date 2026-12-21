@@ -111,6 +111,36 @@ export function catalogSearch(items, query = "") {
   });
 }
 
+const maxEpisodeCount = 9999;
+
+function isKnownEpisodeCount(count) {
+  return Number.isInteger(count) && count >= 1 && count <= maxEpisodeCount;
+}
+
+export function episodeProgressLimit(anime) {
+  const count = anime?.episodes;
+  return isKnownEpisodeCount(count) ? count : maxEpisodeCount;
+}
+
+function parsedWatchedEpisodes(value) {
+  const text = typeof value === "string" ? value.trim() : null;
+  if (value == null || text === "") return null;
+  const count = typeof value === "number" ? value : text != null && /^\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isInteger(count) || count < 0 || count > maxEpisodeCount) return undefined;
+  return count === 0 ? 0 : count;
+}
+
+export function normalizeWatchedEpisodes(value) {
+  const count = parsedWatchedEpisodes(value);
+  if (count === undefined) {
+    throw new RangeError(tr(
+      "Počet zhlédnutých dílů musí být celé číslo od 0 do 9 999.",
+      "Watched episodes must be a whole number from 0 to 9,999.",
+    ));
+  }
+  return count;
+}
+
 const catalogId = /^kitsu-[1-9][0-9]{0,15}$/;
 const posterPattern = /^https:\/\/media\.kitsu\.app\/[a-z0-9_./-]+\.(?:avif|gif|jpe?g|png|webp)(?:\?[0-9]{1,20})?$/i;
 const sourcePattern = /^https:\/\/kitsu\.app\/anime\/[a-z0-9][a-z0-9-]{0,159}\/?$/i;
@@ -138,8 +168,7 @@ export function normalizeCatalogAnime(input) {
   const title = catalogText(input.title, 160);
   if (!catalogId.test(id) || !title) return null;
 
-  const episodes = Number.isInteger(input.episodes) && input.episodes >= 1 && input.episodes <= 9999
-    ? input.episodes : null;
+  const episodes = isKnownEpisodeCount(input.episodes) ? input.episodes : null;
   const sourceUrl = catalogUrl(input.sourceUrl, sourcePattern, 260);
   return {
     id,
@@ -188,6 +217,10 @@ export function normalizeEntry(input) {
   }
 
   const entry = { anime_id: anime_id.trim(), status, rating: normalizedRating, note: normalizedNote };
+  if (Object.hasOwn(input, "watched_episodes")) {
+    const count = parsedWatchedEpisodes(input.watched_episodes);
+    if (count !== undefined) entry.watched_episodes = count;
+  }
   const anime = normalizeCatalogAnime(input.anime);
   if (anime?.id === entry.anime_id) entry.anime = anime;
   return entry;

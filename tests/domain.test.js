@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { catalog, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry, statuses } from "../src/domain.js";
+import { catalog, catalogSearch, episodeProgressLimit, filterDiscovery, normalizeCatalogAnime, normalizeEntry, normalizeWatchedEpisodes, statuses } from "../src/domain.js";
 
 test("the demonstration catalog has eight distinct and complete entries", () => {
   assert.equal(catalog.length, 8);
@@ -105,4 +105,50 @@ test("watchlist keeps notes on invalid or mismatched snapshots and attaches matc
   assert.deepEqual(normalizeEntry({ ...saved, anime: { ...kitsu, id: "kitsu-1556" } }), saved);
   assert.deepEqual(normalizeEntry({ ...saved, anime: { ...kitsu, title: "" } }), saved);
   assert.deepEqual(normalizeEntry(saved), saved);
+});
+
+test("episode progress accepts blank or whole counts in the storage range", () => {
+  for (const blank of [undefined, null, "", " \t "]) {
+    assert.equal(normalizeWatchedEpisodes(blank), null);
+  }
+  for (const [value, expected] of [[0, 0], [-0, 0], ["0", 0], [1, 1], [" 007 ", 7], [9999, 9999], ["9999", 9999]]) {
+    assert.equal(normalizeWatchedEpisodes(value), expected);
+  }
+});
+
+test("episode progress rejects malformed, fractional, negative and out-of-range counts", () => {
+  for (const value of [-1, "-0", "-1", 1.5, "1.5", "1e2", "0x12", "+7", "12 episodes", 10000, "10000", Infinity, NaN, true, [], {}, 1n]) {
+    assert.throws(() => normalizeWatchedEpisodes(value), RangeError);
+  }
+});
+
+test("known title totals cap controls; unknown totals keep the storage limit", () => {
+  for (const known of [1, 12, 9999]) assert.equal(episodeProgressLimit({ episodes: known }), known);
+  for (const unknown of [undefined, null, {}, { episodes: null }, { episodes: "12" }, { episodes: 0 }, { episodes: 1.5 }, { episodes: 10000 }]) {
+    assert.equal(episodeProgressLimit(unknown), 9999);
+  }
+});
+
+test("actual watchlist normalization round-trips progress and preserves metadata, notes and status", () => {
+  const legacy = { anime_id: "kitsu-1555", status: "watching", rating: 7, note: "Keep me.", anime: kitsu };
+  const migrated = normalizeEntry({ ...legacy, watched_episodes: " 7 " });
+  const expected = { ...legacy, watched_episodes: 7, anime: normalizeCatalogAnime(kitsu) };
+  assert.deepEqual(migrated, expected);
+  assert.deepEqual(normalizeEntry(JSON.parse(JSON.stringify(migrated))), expected);
+  assert.equal(Object.hasOwn(normalizeEntry(legacy), "watched_episodes"), false);
+  assert.deepEqual(normalizeEntry({ ...legacy, watched_episodes: "" }), { ...expected, watched_episodes: null });
+  assert.deepEqual(normalizeEntry({ ...legacy, watched_episodes: 0 }), { ...expected, watched_episodes: 0 });
+  assert.deepEqual(normalizeEntry({ ...legacy, watched_episodes: kitsu.episodes }), { ...expected, watched_episodes: 26 });
+  // A corrected catalog total must not silently erase previously entered progress.
+  assert.deepEqual(normalizeEntry({ ...legacy, watched_episodes: 30 }), { ...expected, watched_episodes: 30 });
+});
+
+test("malformed persisted progress is omitted without losing the watchlist record", () => {
+  const persisted = { anime_id: "kitsu-1555", status: "completed", rating: 7, note: "Keep me.", anime: kitsu };
+  const expected = { ...persisted, anime: normalizeCatalogAnime(kitsu) };
+  for (const watched_episodes of ["invalid", -1, 10000, 2.5, true, [3], {}]) {
+    const row = JSON.parse(JSON.stringify({ ...persisted, watched_episodes }));
+    assert.deepEqual(normalizeEntry(row), expected);
+  }
+  assert.deepEqual(normalizeEntry({ ...persisted, watched_episodes: null }), { ...expected, watched_episodes: null });
 });

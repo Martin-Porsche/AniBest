@@ -1,6 +1,6 @@
 import './library-view.css'
-import { statusLabel, statuses } from './domain.js'
-import { currentLocale, localizeGenre, tr } from './i18n.js'
+import { episodeProgressLimit, statusLabel, statuses } from './domain.js'
+import { currentLocale, episodeProgressLabel, localizeGenre, tr } from './i18n.js'
 
 export function renderLibrary(ctx) {
   const { entries, filter, loading, remoteReady, isSignedIn, byId, cover, safe, h } = ctx
@@ -69,10 +69,25 @@ export function renderLibrary(ctx) {
     const rating = entry.rating == null ? '' : h('<span class="library-rating"><span class="library-sr-only">$0</span>$1/$2</span>',
       copy('Hodnocení: ', 'Rating: '), count(entry.rating), count(10))
     const note = entry.note ? h('<p class="note library-note">$0</p>', safe(entry.note)) : ''
+    const watched = entry.watched_episodes ?? 0
+    const limit = episodeProgressLimit(anime)
+    const total = anime.episodes === limit ? limit : null
+    const tracking = entry.status === 'watching'
+    const increment = tracking ? h(
+      '<button type="button" class="button button-secondary library-progress-increment" data-action="increment-progress" data-id="$0" aria-label="$1"$2>+1</button>',
+      safe(anime.id), h(copy('+1 díl: $0', '+1 episode: $0'), title), watched >= limit ? ' disabled' : '',
+    ) : ''
+    const progress = tracking || entry.watched_episodes != null ? h(
+      '<div class="library-progress"><p class="library-progress-count"><span aria-hidden="true">$0</span><strong aria-hidden="true">$1</strong><span class="library-sr-only">$2</span></p>$3</div>',
+      copy('Zhlédnuté díly', 'Episodes watched'),
+      total == null ? count(watched) : h('$0 / $1', count(watched), count(total)),
+      safe(episodeProgressLabel(watched, total)), increment,
+    ) : ''
     return h(
-      '<article class="anime-card library-record"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><h2 class="anime-title">$1</h2><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action"><button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="$7">$8</button></div></article>',
+      '<article class="anime-card library-record$9"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><h2 class="anime-title">$1</h2><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action">$10<button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="$7">$8</button></div></article>',
       cover(anime), title, safe(statusLabel(entry.status)), safe(localizeGenre(anime.genre)), rating, note,
       safe(anime.id), h(copy('Upravit $0', 'Edit $0'), title), copy('Upravit', 'Edit'),
+      progress ? ' library-record-progress' : '', progress,
     )
   }).join('')
   return header + toolbar + h('<div class="watchlist-grid library-list">$0</div>', items)

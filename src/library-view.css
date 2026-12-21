@@ -146,6 +146,44 @@
   min-block-size: 44px;
 }
 
+.library-progress {
+  display: inline-flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.library-progress-count {
+  display: grid;
+  min-inline-size: 0;
+  align-content: center;
+  gap: 1px;
+  line-height: 1.2;
+}
+
+.library-progress-count > span:first-child {
+  color: var(--muted);
+  font-size: .79rem;
+  overflow-wrap: anywhere;
+}
+
+.library-progress-count strong {
+  color: var(--foreground);
+  font-size: .96rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-progress-increment {
+  flex-shrink: 0;
+  padding-inline: 8px;
+  color: var(--accent);
+}
+
+.library-progress-increment[aria-disabled="true"] {
+  cursor: wait;
+  opacity: .7;
+}
+
 .library-empty {
   padding: clamp(16px, 3vw, 23px);
 }
@@ -183,6 +221,11 @@
 
   .library-record .library-record-action {
     grid-column: auto;
+  }
+
+  .library-record-progress .library-record-body,
+  .library-record-progress .library-record-action {
+    grid-column: 2 / -1;
   }
 }
 
