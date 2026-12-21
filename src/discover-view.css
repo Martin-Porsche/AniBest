@@ -1,6 +1,6 @@
 .discover-view {
   display: grid;
-  gap: 12px;
+  gap: 8px;
   inline-size: min(100%, 38rem);
   margin-inline: auto;
 }

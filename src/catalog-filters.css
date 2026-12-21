@@ -103,6 +103,7 @@
   min-block-size: 44px;
   padding: 6px;
   background: var(--canvas);
+  font-size: 1rem;
 }
 
 .catalog-filters .catalog-filter-reset {
