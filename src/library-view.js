@@ -1,20 +1,33 @@
 import './library-view.css'
+import { statusLabel, statuses } from './domain.js'
+import { currentLocale, localizeGenre, tr } from './i18n.js'
 
 export function renderLibrary(ctx) {
-  const { entries, filter, loading, remoteReady, isSignedIn, statuses, byId, cover, safe, h } = ctx
+  const { entries, filter, loading, remoteReady, isSignedIn, byId, cover, safe, h } = ctx
+  const copy = (cs, en) => safe(tr(cs, en))
+  const numbers = new Intl.NumberFormat(currentLocale)
+  const count = (value) => safe(numbers.format(value))
   const unavailable = isSignedIn && !remoteReady
   const attribution = entries.some((entry) => entry.anime_id.startsWith('kitsu-'))
-    ? '<p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p>' : ''
+    ? h('<p class="catalog-attribution">$0 <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p>',
+      copy('Data a plakáty:', 'Data and posters:')) : ''
   const add = !loading && !unavailable
-    ? '<button type="button" class="button button-primary library-add" data-action="add"><span aria-hidden="true">+</span> Zapsat anime</button>'
-    : ''
-  const header = h('<header class="section-header library-header"><div><h1 class="page-title" tabindex="-1">Moje anime</h1><p class="page-description">Co sleduješ, co máš v plánu a co už máš za sebou.</p>$0</div>$1</header>', attribution, add)
+    ? h('<button type="button" class="button button-primary library-add" data-action="add"><span aria-hidden="true">+</span> $0</button>',
+      copy('Zapsat anime', 'Add anime')) : ''
+  const header = h('<header class="section-header library-header"><div><h1 class="page-title" tabindex="-1">$0</h1><p class="page-description">$1</p>$2</div>$3</header>',
+    copy('Moje anime', 'My anime'),
+    copy('Co sleduješ, co máš v plánu a co už máš za sebou.', 'Keep track of what you’re watching, what you plan to watch, and what you’ve finished.'),
+    attribution, add)
 
   if (loading) {
-    return header + '<section class="empty-state library-empty"><p role="status">Načítám knihovnu…</p></section>'
+    return header + h('<section class="empty-state library-empty"><p role="status">$0</p></section>',
+      copy('Načítám knihovnu…', 'Loading your library…'))
   }
   if (unavailable) {
-    return header + '<section class="empty-state library-empty"><h2>Knihovna není dostupná</h2><p>Zkontroluj připojení a zkus to znovu.</p><button type="button" class="button button-secondary" data-action="refresh">Zkusit znovu</button></section>'
+    return header + h('<section class="empty-state library-empty"><h2>$0</h2><p>$1</p><button type="button" class="button button-secondary" data-action="refresh">$2</button></section>',
+      copy('Knihovna není dostupná', 'Your library is unavailable'),
+      copy('Zkontroluj připojení a zkus to znovu.', 'Check your connection and try again.'),
+      copy('Zkusit znovu', 'Try again'))
   }
 
   const records = entries.flatMap((entry) => {
@@ -24,28 +37,42 @@ export function renderLibrary(ctx) {
   const counts = new Map()
   for (const { entry } of records) counts.set(entry.status, (counts.get(entry.status) || 0) + 1)
 
-  const filters = [['all', 'Všechno'], ...Object.entries(statuses)]
-    .map(([id, label]) => h(
-      '<button type="button" class="button button-secondary" data-action="filter" data-id="$0" aria-pressed="$1"><span class="library-filter-label">$2</span><span class="library-filter-count">$3</span></button>',
-      safe(id), filter === id, safe(label), id === 'all' ? records.length : counts.get(id) || 0,
-    )).join('')
-  const toolbar = h('<div class="toolbar library-filters" role="group" aria-label="Stav anime">$0</div>', filters)
+  const filters = ['all', ...Object.keys(statuses)].map((id) => h(
+    '<button type="button" class="button button-secondary" data-action="filter" data-id="$0" aria-pressed="$1"><span class="library-filter-label">$2</span><span class="library-filter-count">$3</span></button>',
+    safe(id), filter === id, id === 'all' ? copy('Všechno', 'All') : safe(statusLabel(id)),
+    count(id === 'all' ? records.length : counts.get(id) || 0),
+  )).join('')
+  const toolbar = h('<div class="toolbar library-filters" role="group" aria-label="$0">$1</div>',
+    copy('Stav anime', 'Watch status'), filters)
   const visible = filter === 'all' ? records : records.filter(({ entry }) => entry.status === filter)
-  const discover = '<a class="button button-ghost library-discover" href="#discover">Objevovat anime <span aria-hidden="true">→</span></a>'
+  const discover = h('<a class="button button-ghost library-discover" href="#discover">$0 <span aria-hidden="true">→</span></a>',
+    copy('Objevovat anime', 'Discover anime'))
 
   if (!records.length) {
-    return header + toolbar + h('<section class="empty-state library-empty"><h2>Tvoje knihovna je zatím prázdná</h2><p>Zapiš sérii, kterou už máš za sebou, nebo si najdi něco na příště.</p><div class="library-empty-actions">$0</div></section>', discover)
+    return header + toolbar + h('<section class="empty-state library-empty"><h2>$0</h2><p>$1</p><div class="library-empty-actions">$2</div></section>',
+      copy('Tvoje knihovna je zatím prázdná', 'Your library is empty'),
+      copy('Zapiš sérii, kterou už máš za sebou, nebo si najdi něco na příště.', 'Add a series you’ve watched, or discover what to watch next.'),
+      discover)
   }
   if (!visible.length) {
-    return header + toolbar + h('<section class="empty-state library-empty"><h2>V „$0“ zatím nic není</h2><p>Ostatní záznamy najdeš pod filtrem Všechno.</p><div class="library-empty-actions"><button type="button" class="button button-secondary" data-action="filter" data-id="all">Zobrazit všechno</button>$1</div></section>', safe(statuses[filter] || 'tomto filtru'), discover)
+    const label = statusLabel(filter)
+    const emptyTitle = label
+      ? h(copy('V „$0“ zatím nic není', 'Nothing in “$0” yet'), safe(label))
+      : copy('Tomuto filtru nic neodpovídá', 'Nothing matches this filter')
+    return header + toolbar + h('<section class="empty-state library-empty"><h2>$0</h2><p>$1</p><div class="library-empty-actions"><button type="button" class="button button-secondary" data-action="filter" data-id="all">$2</button>$3</div></section>',
+      emptyTitle, copy('Ostatní záznamy najdeš pod filtrem Všechno.', 'Select All to see the rest of your library.'),
+      copy('Zobrazit všechno', 'Show all'), discover)
   }
 
   const items = visible.map(({ anime, entry }) => {
-    const rating = entry.rating == null ? '' : h('<span class="library-rating"><span class="library-sr-only">Hodnocení: </span>$0/10</span>', safe(entry.rating))
+    const title = safe(anime.title)
+    const rating = entry.rating == null ? '' : h('<span class="library-rating"><span class="library-sr-only">$0</span>$1/$2</span>',
+      copy('Hodnocení: ', 'Rating: '), count(entry.rating), count(10))
     const note = entry.note ? h('<p class="note library-note">$0</p>', safe(entry.note)) : ''
     return h(
-      '<article class="anime-card library-record"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><h2 class="anime-title">$1</h2><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action"><button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="Upravit $1">Upravit</button></div></article>',
-      cover(anime), safe(anime.title), safe(statuses[entry.status]), safe(anime.genre), rating, note, safe(anime.id),
+      '<article class="anime-card library-record"><div class="library-cover" aria-hidden="true">$0</div><div class="anime-card-body library-record-body"><h2 class="anime-title">$1</h2><div class="library-record-meta"><span class="status-chip library-status">$2</span><span class="anime-meta">$3</span>$4</div>$5</div><div class="entry-actions library-record-action"><button type="button" class="button button-secondary" data-action="edit" data-id="$6" aria-label="$7">$8</button></div></article>',
+      cover(anime), title, safe(statusLabel(entry.status)), safe(localizeGenre(anime.genre)), rating, note,
+      safe(anime.id), h(copy('Upravit $0', 'Edit $0'), title), copy('Upravit', 'Edit'),
     )
   }).join('')
   return header + toolbar + h('<div class="watchlist-grid library-list">$0</div>', items)

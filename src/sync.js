@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { normalizeCatalogAnime } from "./domain.js";
+import { normalizeLocale } from "./i18n.js";
 
 function publicApiKey(key) {
   if (/^sb_publishable_[A-Za-z0-9_-]{16,}$/.test(key)) return true;
@@ -27,18 +28,18 @@ function supabaseUrl(value) {
   }
 }
 
-function configuredClient() {
-  const value = import.meta.env?.VITE_SUPABASE_URL?.trim() ?? "";
-  const key = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? "";
-  if (!value && !key) return null;
+const configuredUrl = import.meta.env?.VITE_SUPABASE_URL?.trim() ?? "";
+const configuredKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? "";
+const endpoint = supabaseUrl(configuredUrl);
 
-  const url = supabaseUrl(value);
-  if (!url || !publicApiKey(key)) {
+function configuredClient() {
+  if (!configuredUrl && !configuredKey) return null;
+  if (!endpoint || !publicApiKey(configuredKey)) {
     console.warn("[AniBest] Synchronizace je vypnutá. Zkontrolujte adresu Supabase a veřejný klíč.");
     return null;
   }
   try {
-    return createClient(url, key);
+    return createClient(endpoint, configuredKey);
   } catch {
     console.warn("[AniBest] Synchronizaci se nepodařilo spustit.");
     return null;
@@ -101,6 +102,38 @@ export const sync = {
       active = false;
       subscription.unsubscribe();
     };
+  },
+
+  async accountProfile() {
+    const { data, error } = await requireClient().auth.getUser();
+    if (error) throw error;
+    return data.user;
+  },
+
+  async saveLocale(locale, expectedUserId) {
+    if (!normalizeLocale(locale)) throw new TypeError("Invalid locale");
+    const { auth } = requireClient();
+    const { data: current, error: sessionError } = await auth.getSession();
+    if (sessionError) throw sessionError;
+    if (!expectedUserId || current.session?.user?.id !== expectedUserId || !current.session.access_token) throw new Error("Account changed");
+    // Bind this write to the captured session, not whichever account is signed in after the await.
+    const response = await fetch(new URL("auth/v1/user", endpoint.endsWith("/") ? endpoint : endpoint + "/"), {
+      method: "PUT",
+      credentials: "omit",
+      redirect: "error",
+      headers: {
+        apikey: configuredKey,
+        Authorization: "Bearer " + current.session.access_token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ data: { anibest_locale: locale } }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error("Account language update failed");
+    const payload = await response.json();
+    const user = payload?.user ?? payload;
+    if (user?.id !== expectedUserId || user.user_metadata?.anibest_locale !== locale) throw new Error("Account language update not confirmed");
+    return user;
   },
 
   async sendLink(email, redirect) {

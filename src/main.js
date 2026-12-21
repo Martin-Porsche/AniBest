@@ -4,15 +4,16 @@ import './catalog-posters.css'
 import { renderLibrary } from './library-view.js'
 import { renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
-import { catalog, statuses, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry } from './domain.js'
+import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry } from './domain.js'
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
 import { rankRecommendations } from './recommendations.js'
+import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre } from './i18n.js'
 
 const app = document.querySelector('#app')
 const guestKey = 'anibest:demo:v1'
-const tabs = { library: 'Moje anime', discover: 'Objevovat' }
+const tabs = { library: ['Moje anime', 'My anime'], discover: ['Objevovat', 'Discover'] }
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const show = (msg, error = false) => {
   const box = document.querySelector('#feedback')
@@ -45,6 +46,9 @@ let authVersion = 0
 let redrawAfterDialog = false
 let remoteReady = false
 let loginBusy = false
+let localeSave = null
+let deferredLocale = null
+let localeVersion = 0
 
 const catalogCache = new Map()
 const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
@@ -90,7 +94,7 @@ function byId(id, snapshot) {
   const known = savedAnime(id, snapshot) || demoById.get(id)
   if (known) return known
   if (typeof id === 'string' && /^kitsu-[0-9]+$/.test(id) && entries.some((entry) => entry.anime_id === id)) {
-    return { id, title: 'Anime z Kitsu (#' + id.slice(6) + ')', genre: 'Podrobnosti nejsou dostupné', accent: '#586f75' }
+    return { id, title: tr('Anime z Kitsu (#', 'Kitsu anime (#') + id.slice(6) + ')', genre: tr('Podrobnosti nejsou dostupné', 'Details are unavailable'), accent: '#586f75' }
   }
 }
 function poster(anime, eager = false) {
@@ -104,7 +108,7 @@ function cover(anime) {
   const picture = poster(anime)
   if (picture) return h('<div class="anime-cover catalog-cover" style="--cover:$0" aria-hidden="true">$1</div>', color, picture)
   return h('<div class="anime-cover" style="--cover:$0" aria-hidden="true"><span>$1</span><strong>$2</strong></div>', color,
-    demoById.has(anime.id) ? 'UKÁZKA' : 'KITSU', safe(anime.title))
+    demoById.has(anime.id) ? tr('UKÁZKA', 'DEMO') : 'KITSU', safe(anime.title))
 }
 const recommendationLookup = (id) => catalogCache.get(id) || demoById.get(id)
 const recommendDiscovery = () => discovery.filters.sort === 'recommended'
@@ -170,7 +174,7 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
   discovery.status = 'loading'
   const filters = { ...discovery.filters, sort: recommendDiscovery() ? 'popular' : discovery.filters.sort }
   catalogView(focus)
-  catalogFeedback('Načítám tituly z Kitsu.')
+  catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
   const page = discovery.page + 1
   try {
     const result = await discoverAnime(page, { signal: controller.signal, filters })
@@ -190,9 +194,9 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
       discovery.pendingAction = ''
       const currentCard = document.querySelector('.discover-card')?.dataset.animeId
       if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
-      catalogFeedback(discovery.status === 'error' ? 'Kitsu není dostupné.' :
-        available().length ? 'Tituly z Kitsu jsou načtené.' :
-        discovery.hasMore ? 'Tato várka nemá vhodné tituly.' : 'V nabídce už další anime není.')
+      catalogFeedback(discovery.status === 'error' ? tr('Kitsu není dostupné.', 'Kitsu is unavailable.') :
+        available().length ? tr('Tituly z Kitsu jsou načtené.', 'Kitsu titles are loaded.') :
+        discovery.hasMore ? tr('Tato várka nemá vhodné tituly.', 'There are no eligible titles on this page.') : tr('V nabídce už další anime není.', 'There are no more anime to show.'))
     }
   }
 }
@@ -214,16 +218,21 @@ function h(template, ...values) {
   return template.replace(/\$(\d+)/g, (_, position) => String(values[Number(position)] ?? ''))
 }
 function library() {
-  return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses, byId, cover, safe, h })
+  return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses: Object.fromEntries(Object.keys(statuses).map((id) => [id, statusLabel(id)])), byId, cover, safe, h })
 }
 function render() {
+  // A full render replaces any editor; apply a locale deferred for its draft now.
+  if (deferredLocale) {
+    setLocale(deferredLocale)
+    deferredLocale = null
+  }
   retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="Hlavní navigace">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
-    Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', label)).join(''),
-    session?.user ? 'Účet' : sync.configured ? 'Přihlásit se' : 'Místní demo',
-    view === 'library' ? library() : discover(), brandMark)
-  document.title = tabs[view] + ' · AniBest'
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+    Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', tr(...label))).join(''),
+    session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
+    view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'))
+  document.title = tr(...tabs[view]) + ' · AniBest'
   if (busy) setBusy(true)
   if (view === 'discover') {
     restoreGenreScroll()
@@ -249,8 +258,8 @@ async function mutate(entry, deleteId) {
   const accountVersion = authVersion
   setBusy(true)
   const progress = document.querySelector('#editor[open] [data-edit-message]')
-  if (progress) progress.textContent = 'Ukládám…'
-  else show('Ukládám…')
+  if (progress) progress.textContent = tr('Ukládám…', 'Saving…')
+  else show(tr('Ukládám…', 'Saving…'))
   ++loadVersion
   const next = updateEntries(entry, deleteId, userId ? entries : guestEntries())
   try {
@@ -265,8 +274,9 @@ async function mutate(entry, deleteId) {
   } catch {
     if (accountVersion !== authVersion) return false
     const box = document.querySelector('#editor[open] [data-edit-message]')
-    if (box) box.textContent = 'Změnu se nepodařilo uložit. Zkus to znovu.'
-    else show('Změnu se nepodařilo uložit. Zkus to znovu.', true)
+    const message = tr('Změnu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save the change. Try again.')
+    if (box) box.textContent = message
+    else show(message, true)
     return false
   } finally { if (accountVersion === authVersion) setBusy(false) }
 }
@@ -289,16 +299,38 @@ async function refresh(full = false) {
   } catch {
     if (ticket !== loadVersion) return
     loading = false
-    if (full) { render(); show('Databázi se nepodařilo načíst.', true) }
+    if (full) { render(); show(tr('Databázi se nepodařilo načíst.', 'We couldn’t load your library.'), true) }
   }
 }
-function setSession(next) {
+const accountLocale = (user) => normalizeLocale(user?.user_metadata?.anibest_locale) ?? 'en'
+async function refreshAccountLocale() {
+  const userId = session?.user?.id
+  if (!userId || localeSave) return
+  const ticket = ++localeVersion
+  const accountVersion = authVersion
+  try {
+    const profile = await sync.accountProfile()
+    if (ticket !== localeVersion || accountVersion !== authVersion || localeSave || profile?.id !== userId) return
+    session = { ...session, user: profile }
+    applyLocale(accountLocale(profile))
+  } catch {
+    // Keep the last known account language when profile refresh fails.
+  }
+}
+function setSession(next, event) {
   const prev = session?.user?.id
   session = next
   const id = next?.user?.id
-  if (id === prev) return
+  if (id === prev) {
+    if (id && event === 'USER_UPDATED' && !localeSave) void refreshAccountLocale()
+    return
+  }
   ++loadVersion
   ++authVersion
+  ++localeVersion
+  localeSave = null
+  deferredLocale = null
+  setLocale(id ? accountLocale(next.user) : readGuestLocale())
   busy = false
   redrawAfterDialog = false
   skipped.clear()
@@ -308,10 +340,12 @@ function setSession(next) {
   entries = id ? [] : guestEntries()
   remoteReady = false
   loading = false
-  if (id) void refresh(true)
-  else rerender('.page-title')
+  if (id) {
+    void refresh(true)
+    void refreshAccountLocale()
+  } else rerender('.page-title')
 }
-const episodePlurals = new Intl.PluralRules('cs')
+const episodePlurals = { cs: new Intl.PluralRules('cs'), en: new Intl.PluralRules('en') }
 const editorDrafts = new WeakMap()
 function stopEditorSearch(dialog) {
   const state = dialog && editorRequests.get(dialog)
@@ -330,18 +364,18 @@ function catalogResults(dialog) {
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null
   if (retry.hidden === false && state.status !== 'error' && document.activeElement === retry) dialog.querySelector('#title-search').focus()
   const showDemo = state.status === 'error' && !hasCatalogFilters(state.filters)
-  title.textContent = showDemo ? 'Testovací katalog (náhrada)' : 'Katalog Kitsu'
+  title.textContent = showDemo ? tr('Testovací katalog (náhrada)', 'Demo catalog (fallback)') : tr('Katalog Kitsu', 'Kitsu catalog')
   retry.hidden = state.status !== 'error'
   list.setAttribute('aria-busy', String(state.status === 'loading'))
-  count.textContent = state.status === 'loading' ? 'Hledám v Kitsu.' :
-    state.status === 'error' ? (showDemo ? 'Kitsu není dostupné. Zobrazuji ukázky.' : 'Kitsu není dostupné. Výsledky filtrů nelze načíst.') :
-    state.status === 'ready' ? 'Počet titulů: ' + state.items.length : 'Zadej alespoň dva znaky.'
+  count.textContent = state.status === 'loading' ? tr('Hledám v Kitsu.', 'Searching Kitsu.') :
+    state.status === 'error' ? (showDemo ? tr('Kitsu není dostupné. Zobrazuji ukázky.', 'Kitsu is unavailable. Showing demo titles.') : tr('Kitsu není dostupné. Výsledky filtrů nelze načíst.', 'Kitsu is unavailable. We couldn’t load your filtered results.')) :
+    state.status === 'ready' ? tr('Počet titulů: ', 'Titles found: ') + state.items.length : tr('Zadej alespoň dva znaky.', 'Enter at least two characters.')
   const examples = showDemo ? catalogSearch(catalog, search) : []
   const found = showDemo ? (examples.length > 0 ? examples : catalog) : state.items
   list.innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
     h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-poster" aria-hidden="true">$1</span><span class="editor-result-copy"><strong>$2</strong><span class="editor-meta">$3</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
       safe(anime.id), poster(anime), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
-    state.status === 'ready' ? '<div class="editor-no-results"><p>Kitsu nenašlo žádný odpovídající titul.</p><button type="button" class="button button-ghost" data-action="clear-title-search">Vymazat hledání</button></div>' : ''
+    state.status === 'ready' ? h('<div class="editor-no-results"><p>$0</p><button type="button" class="button button-ghost" data-action="clear-title-search">$1</button></div>', tr('Kitsu nenašlo žádný odpovídající titul.', 'Kitsu found no matching titles.'), tr('Vymazat hledání', 'Clear search')) : ''
   if (focused) {
     const replacement = [...list.querySelectorAll('[data-id]')].find((item) => item.dataset.id === focused)
     ;(replacement || dialog.querySelector('#title-search'))?.focus()
@@ -389,9 +423,11 @@ function updatePickerFilters(dialog, filters, focus) {
   queueEditorSearch(dialog)
 }
 function editorMetadata(anime) {
-  if (anime.episodes == null) return anime.genre
-  const unit = { one: 'díl', few: 'díly' }[episodePlurals.select(anime.episodes)] || 'dílů'
-  return `${anime.genre} · ${anime.episodes} ${unit}`
+  const genre = localizeGenre(anime.genre)
+  if (anime.episodes == null) return genre
+  const plurals = episodePlurals[currentLocale].select(anime.episodes)
+  const unit = tr({ one: 'díl', few: 'díly' }[plurals] || 'dílů', plurals === 'one' ? 'episode' : 'episodes')
+  return `${genre} · ${anime.episodes} ${unit}`
 }
 function editor(id = '') {
   if (id && !byId(id)) return
@@ -403,9 +439,9 @@ function editor(id = '') {
   const filters = { ...defaultCatalogFilters }
   editorRequests.set(dialog, { status: 'idle', items: [], version: 0, timer: null, controller: null, filters })
   dialog.setAttribute('aria-describedby', 'editor-description')
-  dialog.innerHTML = h('<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">Zavřít</button></header><div class="editor-catalog" data-title-search><label class="field">Název anime<input type="search" id="title-search" placeholder="Např. Naruto" maxlength="100" autocomplete="off"></label><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>Katalog Kitsu</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">Zkusit Kitsu znovu</button><p class="catalog-attribution">Data a plakáty: <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>',
-    id ? 'Upravit záznam' : 'Zapsat anime',
-    id ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Vyhledej titul v katalogu Kitsu.', renderCatalogFilters(filters, 'search'))
+  dialog.innerHTML = h(`<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">${tr('Zavřít', 'Close')}</button></header><div class="editor-catalog" data-title-search><label class="field">${tr('Název anime', 'Anime title')}<input type="search" id="title-search" placeholder="${tr('Např. Naruto', 'E.g. Naruto')}" maxlength="100" autocomplete="off"></label><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>${tr('Katalog Kitsu', 'Kitsu catalog')}</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">${tr('Zkusit Kitsu znovu', 'Retry Kitsu')}</button><p class="catalog-attribution">${tr('Data a plakáty:', 'Catalog and posters:')} <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>`,
+    id ? tr('Upravit záznam', 'Edit entry') : tr('Zapsat anime', 'Add anime'),
+    id ? tr('Změň stav, hodnocení nebo svou poznámku.', 'Change the status, rating, or note.') : tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.'), renderCatalogFilters(filters, 'search'))
   renderEntryFields()
   dialog.showModal()
   dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
@@ -419,7 +455,7 @@ function renderEntryFields() {
   if (!editId) {
     catalogPane.hidden = false
     form.hidden = true
-    description.textContent = 'Vyhledej titul v katalogu Kitsu.'
+    description.textContent = tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.')
     catalogResults(dialog)
     return
   }
@@ -430,25 +466,111 @@ function renderEntryFields() {
   form.querySelector('[data-edit-message]').textContent = ''
   const record = entries.find((entry) => entry.anime_id === editId)
   const values = editorDrafts.get(dialog).get(editId) ?? record
-  description.textContent = record ? 'Změň stav, hodnocení nebo svou poznámku.' : 'Zvol stav a případně doplň hodnocení.'
-  const options = Object.entries(statuses).map(([id,label]) => h('<option value="$0"$1>$2</option>',
-    id, id === (values?.status || 'completed') ? ' selected' : '', safe(label))).join('')
-  box.innerHTML = h('<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">Stav<select name="status">$3</select></label><div class="field"><label for="editor-rating">Hodnocení <small class="editor-optional">nepovinné</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">Od 1 do 10</small></div><label class="field editor-notes"><span>Poznámka <small class="editor-optional">nepovinná</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7',
+  description.textContent = record ? tr('Změň stav, hodnocení nebo svou poznámku.', 'Change the status, rating, or note.') : tr('Zvol stav a případně doplň hodnocení.', 'Choose a status and add an optional rating.')
+  const options = Object.keys(statuses).map((id) => h('<option value="$0"$1>$2</option>',
+    id, id === (values?.status || 'completed') ? ' selected' : '', safe(statusLabel(id)))).join('')
+  box.innerHTML = h(`<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">${tr('Stav', 'Status')}<select name="status">$3</select></label><div class="field"><label for="editor-rating">${tr('Hodnocení', 'Rating')} <small class="editor-optional">${tr('nepovinné', 'optional')}</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">${tr('Od 1 do 10', 'From 1 to 10')}</small></div><label class="field editor-notes"><span>${tr('Poznámka', 'Note')} <small class="editor-optional">${tr('nepovinná', 'optional')}</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7`,
     safe(anime.title), safe(editorMetadata(anime)),
-    dialog.dataset.mode === 'add' ? '<button type="button" class="button button-ghost" data-action="change-title">Vybrat jiný titul</button>' : '',
+    dialog.dataset.mode === 'add' ? h('<button type="button" class="button button-ghost" data-action="change-title">$0</button>', tr('Vybrat jiný titul', 'Choose a different title')) : '',
     options, safe(values?.rating ?? ''), safe(values?.note ?? ''),
-    record ? 'Uložit změny' : 'Přidat do knihovny',
-    record ? '<div class="editor-remove"><p class="editor-meta">Odebráním se smaže i hodnocení a poznámka.</p><button type="button" class="button button-ghost" data-action="remove">Odebrat z knihovny</button></div>' : '')
+    record ? tr('Uložit změny', 'Save changes') : tr('Přidat do knihovny', 'Add to library'),
+    record ? h('<div class="editor-remove"><p class="editor-meta">$0</p><button type="button" class="button button-ghost" data-action="remove">$1</button></div>', tr('Odebráním se smaže i hodnocení a poznámka.', 'Removing this entry also deletes your rating and note.'), tr('Odebrat z knihovny', 'Remove from library')) : '')
 }
-function account() {
+function account({ email = '', focus = '' } = {}) {
   const dialog = document.querySelector('#account')
   const content = session?.user
-    ? h('<p>Přihlášený účet: <strong>$0</strong></p><p>Záznamy tohoto účtu se ukládají do databáze. Místní demo je oddělené.</p><button class="button button-secondary" data-action="sign-out">Odhlásit se</button>', safe(session.user.email))
+    ? h('<p>$0 <strong>$1</strong></p><p>$2</p><button class="button button-secondary" data-action="sign-out">$3</button>',
+      tr('Přihlášený účet:', 'Signed in as:'), safe(session.user.email),
+      tr('Záznamy tohoto účtu se ukládají do databáze. Místní demo je oddělené.', 'Your library is saved to this account. The local demo stays separate.'),
+      tr('Odhlásit se', 'Sign out'))
     : sync.configured
-      ? '<form id="login-form" class="form-stack"><p>Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.</p><label class="field">E-mail<input type="email" name="email" autocomplete="email" required></label><button class="button button-primary" type="submit">Poslat přihlašovací odkaz</button></form>'
-      : '<p>Teď zkoušíš místní demo. Záznamy zůstávají jen v tomhle prohlížeči. Přihlášení a synchronizace vyžadují funkční připojení k databázi.</p>'
-  dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">Zavřít</button><div class="account-box"><h2 id="account-title">$0</h2>$1<p role="status" data-account-message></p></div>', sync.configured ? 'Účet AniBest' : 'Místní demo', content)
+      ? h('<form id="login-form" class="form-stack"><p>$0</p><label class="field">$1<input type="email" name="email" autocomplete="email" required value="$2"></label><button class="button button-primary" type="submit">$3</button></form>',
+        tr('Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.', 'Use the same email on mobile and desktop. Demo entries don’t transfer to your account.'),
+        tr('E-mail', 'Email'), safe(email), tr('Poslat přihlašovací odkaz', 'Send sign-in link'))
+      : h('<p>$0</p>', tr('Teď zkoušíš místní demo. Záznamy zůstávají jen v tomhle prohlížeči.', 'You’re in the local demo. Your entries stay in this browser.'))
+  const selected = localeSave?.locale ?? currentLocale
+  const language = h('<label class="field" for="account-language">$0<select id="account-language" aria-describedby="account-language-help"$1><option value="en" lang="en"$2>English</option><option value="cs" lang="cs"$3>Čeština</option></select></label><p class="editor-meta" id="account-language-help">$4</p>',
+    tr('Jazyk aplikace', 'App language'), localeSave ? ' aria-disabled="true" aria-busy="true"' : '',
+    selected === 'en' ? ' selected' : '', selected === 'cs' ? ' selected' : '',
+    session?.user ? tr('Jazyk se ukládá k účtu.', 'Saved to your account.') : tr('Jazyk se ukládá v tomto prohlížeči.', 'Saved in this browser.'))
+  dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">$0</button><div class="account-box"><h2 id="account-title">$1</h2>$2$3<p role="status" data-account-message></p></div>',
+    tr('Zavřít', 'Close'), sync.configured ? tr('Účet AniBest', 'AniBest account') : tr('Místní demo', 'Local demo'), content, language)
   dialog.showModal()
+  if (focus) dialog.querySelector(focus)?.focus()
+}
+function accountFeedback(message, error = false) {
+  const feedback = document.querySelector('#account[open] [data-account-message]')
+  if (feedback) {
+    feedback.dataset.error = String(error)
+    feedback.textContent = message
+  } else show(message, error)
+}
+function accountFocus(active) {
+  if (active?.id === 'account-language') return '#account-language'
+  if (active?.matches('input[name="email"]')) return 'input[name="email"]'
+  if (active?.matches('#login-form button[type="submit"]')) return '#login-form button[type="submit"]'
+  if (active?.dataset.action === 'sign-out') return '[data-action="sign-out"]'
+  return '[data-action="close"]'
+}
+function applyLocale(locale) {
+  if (locale === currentLocale) { deferredLocale = null; return }
+  // An external profile refresh should not discard an unsaved editor form.
+  if (document.querySelector('#editor[open]')) { deferredLocale = locale; return }
+  deferredLocale = null
+  const openAccount = document.querySelector('#account[open]')
+  const email = openAccount?.querySelector('input[name="email"]')?.value ?? ''
+  const active = document.activeElement
+  const focus = openAccount ? accountFocus(active) : ''
+  setLocale(locale)
+  render()
+  if (openAccount) {
+    document.querySelector('[data-action="account"]')?.focus({ preventScroll: true })
+    account({ email, focus })
+  } else if (active && active !== document.body) {
+    const next = active.id ? document.getElementById(active.id) : null
+    ;(next || document.querySelector('.page-title'))?.focus({ preventScroll: true })
+  }
+}
+async function changeLocale(select) {
+  const locale = normalizeLocale(select.value)
+  if (!locale || localeSave || loginBusy) {
+    select.value = localeSave?.locale ?? currentLocale
+    return
+  }
+  if (locale === currentLocale) return
+  const userId = session?.user?.id
+  if (!userId) {
+    const saved = saveGuestLocale(locale)
+    applyLocale(locale)
+    if (!saved) accountFeedback(tr('Jazyk se změnil, ale v prohlížeči se neuložil.', 'The language changed, but this browser couldn’t save it.'), true)
+    return
+  }
+  const ticket = { locale, userId, accountVersion: authVersion }
+  ++localeVersion
+  localeSave = ticket
+  const active = () => localeSave === ticket && ticket.accountVersion === authVersion && session?.user?.id === userId
+  select.setAttribute('aria-disabled', 'true')
+  select.setAttribute('aria-busy', 'true')
+  accountFeedback(tr('Ukládám jazyk účtu…', 'Saving account language…'))
+  try {
+    const profile = await sync.saveLocale(locale, userId)
+    if (!active()) return
+    if (profile?.id !== userId || normalizeLocale(profile.user_metadata?.anibest_locale) !== locale) throw new Error('Unconfirmed account language')
+    session = { ...session, user: profile }
+    localeSave = null
+    applyLocale(locale)
+    accountFeedback(tr('Jazyk účtu je uložený.', 'Account language saved.'))
+  } catch {
+    if (!active()) return
+    localeSave = null
+    const control = document.querySelector('#account-language')
+    if (control) {
+      control.value = currentLocale
+      control.removeAttribute('aria-disabled')
+      control.removeAttribute('aria-busy')
+    }
+    accountFeedback(tr('Jazyk účtu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save your account language. Try again.'), true)
+  }
 }
 function rememberDiscoveryDecision(anime, action) {
   recentDecisions.push({ anime, action })
@@ -480,7 +602,7 @@ async function discoveryAction(action, id) {
       catalogView(keepSaveFocus ? '[data-action="save-discovery"]' : '')
       if (!available().length && discovery.status === 'ready' && discovery.hasMore) void loadDiscoveryPage()
     }
-    show(anime.title + ' je v „Chci vidět“.')
+    show(tr(anime.title + ' je v „Chci vidět“.', anime.title + ' was added to Plan to watch.'))
   }
 }
 function wireSwipe() {
@@ -512,7 +634,13 @@ app.addEventListener('error', (event) => {
   if (event.target.matches?.('img.catalog-poster')) event.target.hidden = true
 }, true)
 app.addEventListener('close', (event) => {
-  if (event.target.id === 'editor') stopEditorSearch(event.target)
+  if (event.target.id === 'editor') {
+    stopEditorSearch(event.target)
+    if (deferredLocale) {
+      redrawAfterDialog = false
+      applyLocale(deferredLocale)
+    }
+  }
   if (redrawAfterDialog) { redrawAfterDialog = false; rerender('.page-title') }
 }, true)
 app.addEventListener('input', (event) => {
@@ -523,6 +651,10 @@ app.addEventListener('input', (event) => {
 })
 app.addEventListener('change', (event) => {
   const select = event.target
+  if (select.id === 'account-language' && select.closest('#account')?.open) {
+    void changeLocale(select)
+    return
+  }
   const field = select.dataset?.catalogFilter
   const recommendedSort = field === 'sort' && select.value === 'recommended' && select.closest('.discover-view')
   if (!recommendedSort && (!Object.hasOwn(catalogFilters, field) || !catalogFilters[field].includes(select.value))) return
@@ -540,7 +672,7 @@ app.addEventListener('click', async (event) => {
   if (!btn) return
   const { action,id } = btn.dataset
   if (action === 'account') {
-    if (loading) { show('Načítám knihovnu…'); return }
+    if (loading) { show(tr('Načítám knihovnu…', 'Loading your library…')); return }
     return account()
   }
   if (action === 'close') return btn.closest('dialog').close()
@@ -548,7 +680,7 @@ app.addEventListener('click', async (event) => {
   if (action === 'filter') { filter = id; return rerender('[data-action="filter"][aria-pressed=true]') }
   if (action === 'add' || action === 'edit') {
     if (loading || busy || (session?.user && !remoteReady)) {
-      show('Nejdřív načti svoji knihovnu.', true)
+      show(tr('Nejdřív načti svoji knihovnu.', 'Load your library first.'), true)
       return
     }
     return editor(id)
@@ -599,14 +731,14 @@ app.addEventListener('click', async (event) => {
     return catalogView('[data-action="skip"]')
   }
   if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)
-  if (action === 'remove' && !busy && confirm('Odebrat anime i tvoji poznámku z knihovny?')) {
-    if (await mutate(null,editId)) { rerender('.page-title'); show('Anime je odebrané.') }
+  if (action === 'remove' && !busy && confirm(tr('Odebrat anime i tvoji poznámku z knihovny?', 'Remove this anime and your note from your library?'))) {
+    if (await mutate(null,editId)) { rerender('.page-title'); show(tr('Anime je odebrané.', 'Anime removed.')) }
   }
   if (action === 'sign-out') {
     btn.disabled = true
     try { await sync.signOut(); setSession(null) } catch {
       const box = document.querySelector('[data-account-message]')
-      if (box) box.textContent = 'Odhlášení se nepodařilo.'
+      if (box) box.textContent = tr('Odhlášení se nepodařilo.', 'We couldn’t sign you out.')
       btn.disabled = false
     }
   }
@@ -616,10 +748,18 @@ app.addEventListener('submit', async (event) => {
   const form = event.target
   if (form.id === 'entry-form' && editId) {
     const data = new FormData(form)
+    const note = data.get('note')
     let entry
-    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note:data.get('note')}) }
-    catch (error) { form.querySelector('[data-edit-message]').textContent = error.message; return }
-    if (await mutate(entry)) { filter = 'all'; rerender('.page-title'); show('Záznam je uložený.') }
+    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note}) }
+    catch (error) {
+      const noteTooLong = typeof note === 'string' && note.trim().length > 1000
+      const message = noteTooLong ? tr('Poznámka může mít nejvýše 1 000 znaků.', 'Your note can be at most 1,000 characters.') :
+        error instanceof RangeError ? tr('Hodnocení musí být celé číslo od 1 do 10.', 'Enter a whole-number rating from 1 to 10.') :
+        tr('Zkontroluj název, stav a poznámku.', 'Check the title, status, and note.')
+      form.querySelector('[data-edit-message]').textContent = message
+      return
+    }
+    if (await mutate(entry)) { filter = 'all'; rerender('.page-title'); show(tr('Záznam je uložený.', 'Entry saved.')) }
   }
   if (form.id === 'login-form' && !loginBusy) {
     const button = form.querySelector('button')
@@ -629,11 +769,11 @@ app.addEventListener('submit', async (event) => {
     destination.hash = ''
     loginBusy = true
     button.setAttribute('aria-disabled','true')
-    box.textContent = 'Odesílám přihlašovací odkaz…'
+    box.textContent = tr('Odesílám přihlašovací odkaz…', 'Sending your sign-in link…')
     try {
       await sync.sendLink(new FormData(form).get('email').trim(), destination.href)
-      box.textContent = 'Pokud odkaz dorazí, otevři ho ve stejném prohlížeči.'
-    } catch { box.textContent = 'Odkaz se nepodařilo odeslat. Zkus to znovu za chvíli.' }
+      box.textContent = tr('Pokud odkaz dorazí, otevři ho ve stejném prohlížeči.', 'If the link arrives, open it in this browser.')
+    } catch { box.textContent = tr('Odkaz se nepodařilo odeslat. Zkus to znovu za chvíli.', 'We couldn’t send the link. Try again in a moment.') }
     finally { loginBusy = false; button.removeAttribute('aria-disabled') }
   }
 })
@@ -661,15 +801,19 @@ window.addEventListener('hashchange', () => {
   }
 })
 route()
+setLocale(readGuestLocale())
 render()
 if (sync.configured) {
   let authRevision = 0
-  sync.onChange((next) => {
+  sync.onChange((next, event) => {
     ++authRevision
-    setSession(next)
+    setSession(next, event)
   })
   const initial = authRevision
   sync.session().then((next) => { if (initial === authRevision) setSession(next) })
-    .catch(() => show('Přihlášení není dostupné.', true))
-  window.addEventListener('focus', () => { if (!document.querySelector('dialog[open]')) void refresh() })
+    .catch(() => show(tr('Přihlášení není dostupné.', 'Sign-in is unavailable.'), true))
+  window.addEventListener('focus', () => {
+    void refreshAccountLocale()
+    if (!document.querySelector('dialog[open]')) void refresh()
+  })
 }

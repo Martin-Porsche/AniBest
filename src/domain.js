@@ -1,3 +1,5 @@
+import { tr } from "./i18n.js";
+
 export const catalog = [
   {
     id: "seste-nebe",
@@ -70,6 +72,17 @@ export const statuses = Object.freeze({
   watching: "Sleduju",
   completed: "Dokoukáno",
 });
+
+const englishStatusLabels = Object.freeze({
+  planned: "Plan to watch",
+  watching: "Watching",
+  completed: "Completed",
+});
+
+/** Localized display name; the persisted status key stays the same. */
+export function statusLabel(status) {
+  return Object.hasOwn(statuses, status) ? tr(statuses[status], englishStatusLabels[status]) : "";
+}
 
 export function filterDiscovery(items, entries = [], skipped = []) {
   const excluded = new Set(skipped);

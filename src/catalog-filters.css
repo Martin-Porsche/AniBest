@@ -1,11 +1,9 @@
 .catalog-genres {
   display: flex;
+  flex-wrap: wrap;
   gap: 5px;
   min-inline-size: 0;
   max-inline-size: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
 }
 
 .catalog-genres .catalog-genre {

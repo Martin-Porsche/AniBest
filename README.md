@@ -7,7 +7,7 @@ Osobní anime knihovna pro mobil i počítač s vyhledáváním skutečných ani
 
 ## Filtry katalogu
 
-V **Objevovat** vyber téma tlačítkem nad kartou: Isekai, Romcom, Školní, Nadpřirozené nebo Mecha. **Všechny** zruší výběr tématu. Romcom spojuje tituly, které Kitsu řadí zároveň do Romance a Komedie. V **Další nastavení** zůstává věkové označení Kitsu (**G**, **PG**, **R**) a řazení. Při hledání titulu v knihovně vybíráš žánr i věk v původních Filtrech. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
+V **Objevovat** vyber téma tlačítkem nad kartou: Isekai, Romcom, School Life, Supernatural nebo Mecha. **All** zruší výběr tématu. Romcom spojuje tituly, které Kitsu řadí zároveň do Romance a Komedie. V **Další nastavení** zůstává věkové označení Kitsu (**G**, **PG**, **R**) a řazení. Při hledání titulu v knihovně vybíráš žánr i věk v původních Filtrech. Označení přebíráme od Kitsu, nejde o místní oficiální věkové limity.
 
 V **Objevovat** je výchozí řazení **Pro tebe**. Zohledňuje žánry z knihovny, stav sledování a hodnocení. Přeskočení je slabší signál a platí jen v aktuální relaci. Bez použitelné historie zůstává pořadí podle popularity Kitsu. Můžeš také vybrat nepřizpůsobené řazení podle popularity, data vydání nebo hodnocení Kitsu. Věkové a žánrové filtry platí ve všech režimech.
 
@@ -38,3 +38,7 @@ Ověření: `npm test` a `npm run build`.
 4. Na mobilu se přihlas odkazem z e-mailu a ulož anime. Na PC se přihlas stejným e-mailem, ověř stejný záznam, pak změň jeho stav a po přepnutí zpět nebo obnovení ho zkontroluj na mobilu.
 
 `npm run build` připraví statický web v `dist/`. Import existujících seznamů zatím není součástí.
+
+## Jazyk aplikace
+
+V nabídce účtu lze přepnout **English / Čeština**. Výchozí je angličtina. Nepřihlášeným se volba uloží v aktuálním prohlížeči; přihlášeným do jejich profilu Supabase pod `anibest_locale`. Nejde o oprávnění a změna nemění knihovnu ani přihlášení. Názvy tematických tlačítek zůstávají anglické v obou jazycích. Zdrojová data katalogu a uživatelské poznámky se automaticky nepřekládají.
