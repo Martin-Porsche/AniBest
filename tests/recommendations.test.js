@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { rankRecommendations } from '../src/recommendations.js'
+import { hasRecommendationSignals, rankRecommendations, recommendationDeck } from '../src/recommendations.js'
 
 const anime = (id, genre) => ({ id, genre, title: id })
 const record = (id, genre, status = 'completed', rating = null) => ({
@@ -129,4 +129,79 @@ test('ranking does not add candidates, drop them, or mutate supplied objects', (
   assert.equal(order[0], items[1])
   assert.equal(order[1], items[0])
   assert.equal(order.length, items.length)
+})
+
+test('a session seed varies the cold deck without replacement and stays stable for the same inputs', () => {
+  const genres = ['Fantasy', 'Akční', 'Drama', 'Romance']
+  const items = Object.freeze(Array.from({ length: 16 }, (_, index) => Object.freeze(anime('title-' + index, genres[index % genres.length]))))
+  const first = recommendationDeck(items, [], undefined, undefined, [], 0)
+  const next = recommendationDeck(items, [], undefined, undefined, [], 1)
+  assert.equal(first.hasSignals, false)
+  assert.equal(next.hasSignals, false)
+  assert.deepEqual(ids(first.items), ids(rankRecommendations(items, [], undefined, undefined, [], 0)))
+  assert.notDeepEqual(ids(first.items), ids(next.items))
+  assert.deepEqual(ids(first.items).sort(), ids(items).sort())
+  assert.equal(new Set(ids(first.items)).size, items.length)
+  assert.deepEqual(ids(rankRecommendations(items, [], undefined, undefined, [], -1)), ids(items))
+  assert.deepEqual(ids(rankRecommendations(items, [], undefined, undefined, [], 0x100000000)), ids(items))
+  assert.deepEqual(ids(rankRecommendations(items, [], undefined, undefined, [], '0')), ids(items))
+})
+
+test('cold variation stays near provider order and mixes available known genres in the opening cards', () => {
+  const sameGenre = Array.from({ length: 36 }, (_, index) => anime('fantasy-' + index, 'Fantasy'))
+  const shuffled = rankRecommendations(sameGenre, [], undefined, undefined, [], 202601)
+  for (let start = 0; start < sameGenre.length; start += 12) {
+    assert.deepEqual(ids(shuffled.slice(start, start + 12)).sort(), ids(sameGenre.slice(start, start + 12)).sort())
+  }
+
+  const items = [...sameGenre.slice(0, 7), anime('sports', 'Sportovní'), anime('mystery', 'Mystery')]
+  for (const seed of [0, 17, 100000, 0xffffffff]) {
+    const ranked = rankRecommendations([...items, items[0]], [], undefined, undefined, [], seed)
+    assert.equal(ranked.length, items.length)
+    assert.ok(new Set(ranked.slice(0, 3).map(({ genre }) => genre)).size >= 2)
+  }
+})
+
+test('personalization reporting detects candidate-specific feedback rather than a cold shuffle', () => {
+  const items = [anime('a', 'Action'), anime('f', 'Fantasy'), anime('f2', 'Fantasy')]
+  const unrelated = [record('s', 'Sports', 'completed', 10)]
+  const favorite = [record('known', 'Fantasy', 'completed', 10)]
+  assert.equal(hasRecommendationSignals(items), false)
+  assert.equal(hasRecommendationSignals(items, unrelated), false)
+  assert.equal(hasRecommendationSignals(items.slice(1), favorite), false)
+  assert.equal(hasRecommendationSignals(items.slice(0, 1), favorite), false)
+  assert.equal(hasRecommendationSignals(items, favorite), true)
+  const deck = recommendationDeck(items, favorite, undefined, undefined, [], 0)
+  assert.equal(deck.hasSignals, true)
+  assert.equal(deck.items[0].genre, 'Fantasy')
+})
+
+test('latest confirmed save quickly nudges the genre, without overpowering an explicit rating', () => {
+  const items = [anime('a', 'Action'), anime('f', 'Fantasy'), anime('r', 'Romance')]
+  const older = [record('already-watching', 'Fantasy', 'watching'), record('newly-saved', 'Action', 'planned')]
+  const decision = { anime: anime('newly-saved', 'Akční'), action: 'save' }
+  const rank = (entries, recent) => rankRecommendations(items, entries, undefined, undefined, recent, 77)
+  assert.equal(rank(older, [])[0].id, 'f')
+  assert.equal(rank(older, [decision])[0].id, 'a')
+  assert.deepEqual(ids(rank(older, [decision, decision])), ids(rank(older, [decision])))
+  assert.equal(rank([record('rated', 'Fantasy', 'completed', 10), older[1]], [decision])[0].id, 'f')
+  assert.equal(rank([older[0], record('newly-saved', 'Action', 'planned', 1)], [decision])[0].id, 'f')
+})
+
+test('seeded diversity never forces a multi-genre blend with a materially disliked genre ahead of a neutral alternate', () => {
+  const items = [
+    anime('a1', 'Action'), anime('a2', 'Action'), anime('a3', 'Action'),
+    anime('f', 'Fantasy'), anime('blend', 'Romance + Horror + Action'),
+  ]
+  const entries = [
+    record('favorite1', 'Action', 'completed', 10),
+    record('favorite2', 'Action', 'completed', 10),
+    record('disliked', 'Horror', 'completed', 1),
+  ]
+  const recent = [{ anime: anime('earlier', 'Action'), action: 'skip' }, { anime: anime('later', 'Action'), action: 'save' }]
+  for (const seed of [0, 47, 402342]) {
+    assert.equal(rankRecommendations(items, entries, undefined, undefined, recent, seed)[0].id, 'f')
+    const regular = ids(rankRecommendations(items, entries, undefined, undefined, [], seed))
+    assert.ok(regular.indexOf('f') < regular.indexOf('blend'))
+  }
 })

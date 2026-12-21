@@ -8,7 +8,8 @@ import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normali
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
-import { rankRecommendations } from './recommendations.js'
+import { recommendationDeck } from './recommendations.js'
+import { loadRecommendationPool } from './discovery-pool.js'
 import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
 
 const app = document.querySelector('#app')
@@ -55,7 +56,9 @@ const catalogCache = new Map()
 const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
 const defaultCatalogFilters = Object.freeze({ genre: 'all', age: 'all', sort: 'popular' })
 const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 'recommended' })
+const newDiscoverySeed = () => (Math.random() * 0x100000000) >>> 0
 const discovery = {
+  seed: newDiscoverySeed(), pool: undefined,
   status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
   filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '', genreScroll: 0,
 }
@@ -116,11 +119,14 @@ const recommendDiscovery = () => discovery.filters.sort === 'recommended'
 function currentDiscoveryDeck() {
   const eligible = filterDiscovery(discovery.items, entries, skipped.keys())
   const useDemo = discovery.status === 'error' && !hasCatalogFilters(discovery.filters, defaultDiscoveryFilters) && !eligible.length
-  const ranked = useDemo ? filterDiscovery(catalog, entries, skipped.keys()) :
-    recommendDiscovery() ? rankRecommendations(eligible, entries, skipped, recommendationLookup, recentDecisions) : eligible
+  const candidates = useDemo ? filterDiscovery(catalog, entries, skipped.keys()) : eligible
+  const recommendation = recommendDiscovery()
+    ? recommendationDeck(candidates, entries, skipped, recommendationLookup, recentDecisions, discovery.seed)
+    : { items: candidates, hasSignals: false }
+  const ranked = recommendation.items
   const pinned = ranked.find((anime) => anime.id === discovery.displayedId)
   const items = pinned ? [pinned, ...ranked.filter((anime) => anime.id !== pinned.id)] : ranked
-  const personalized = !useDemo && recommendDiscovery() && items.some((anime, index) => anime.id !== eligible[index]?.id)
+  const personalized = !useDemo && recommendation.hasSignals
   return { items, useDemo, personalized }
 }
 function available() { return currentDiscoveryDeck().items }
@@ -173,16 +179,19 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
   discovery.controller = controller
   discovery.pendingAction = trigger
   discovery.status = 'loading'
-  const filters = { ...discovery.filters, sort: recommendDiscovery() ? 'popular' : discovery.filters.sort }
+  const filters = { ...discovery.filters }
+  const recommended = recommendDiscovery()
   catalogView(focus)
   catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
   const page = discovery.page + 1
   try {
-    const result = await discoverAnime(page, { signal: controller.signal, filters })
+    const options = { signal: controller.signal, filters }
+    const result = recommended ? await loadRecommendationPool(discovery.pool, options) : await discoverAnime(page, options)
     if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
     const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
     for (const anime of rememberAnime(result.items)) combined.set(anime.id, anime)
     discovery.items = [...combined.values()]
+    if (recommended) discovery.pool = result.state
     discovery.page = page
     discovery.hasMore = Boolean(result.hasMore)
     discovery.status = 'ready'
@@ -203,6 +212,7 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
 }
 function resetDiscoveryDeck() {
   discovery.items = []
+  discovery.pool = undefined
   discovery.page = 0
   discovery.hasMore = true
   discovery.status = 'idle'
@@ -397,6 +407,7 @@ function setSession(next, event) {
   skipped.clear()
   uncertainProgress.clear()
   recentDecisions.length = 0
+  discovery.seed = newDiscoverySeed()
   cancelDiscoveryRequest()
   resetDiscoveryDeck()
   entries = id ? [] : guestEntries()

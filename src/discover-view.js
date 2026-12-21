@@ -76,8 +76,10 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     tr('Kitsu se nepodařilo načíst.', 'Kitsu couldn’t be loaded.'),
     useDemo ? tr('Teď vidíš ukázkové tituly bez plakátů.', 'You’re seeing demo titles without posters.')
       : tr('Můžeš dál procházet už načtené tituly.', 'You can keep browsing the titles already loaded.'), retry) : ''
-  const ranking = personalized === true && !useDemo && (filters?.sort ?? 'recommended') === 'recommended'
-    ? h('<p class="discover-ranking">$0</p>', tr('Pořadí zohledňuje tvoji knihovnu a nedávná přeskočení.', 'Your library and recent skips influence this order.')) : ''
+  const ranking = !useDemo && (filters?.sort ?? 'recommended') === 'recommended'
+    ? h('<p class="discover-ranking">$0</p>', personalized
+      ? tr('Pořadí reaguje na tvoji knihovnu a poslední volby.', 'This order adapts to your library and recent choices.')
+      : tr('Zkus něco uložit nebo přeskočit. Výběr se přizpůsobí.', 'Save or skip titles to shape what comes next.')) : ''
   const description = localizeSynopsis(anime)
   const synopsis = description
     ? h('<details class="catalog-synopsis"><summary>$0</summary><p>$1</p></details>', tr('Celý popis', 'Full description'), safe(description)) : ''

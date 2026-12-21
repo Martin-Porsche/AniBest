@@ -1,0 +1,287 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { loadRecommendationPool } from '../src/discovery-pool.js'
+
+const page = (ids, hasMore = true) => ({ items: ids.map(id => ({ id })), hasMore })
+const ids = result => result.items.map(item => item.id)
+const summary = calls => calls.map(({ page, filters }) => [filters.sort, page])
+
+test('starts public feeds in parallel, forwards only chosen genre and age, and interleaves roughly 2:1', async () => {
+  const calls = []
+  const controller = new AbortController()
+  const pending = loadRecommendationPool(undefined, {
+    signal: controller.signal,
+    filters: { genre: 'romantic-comedy', age: 'PG', sort: 'recommended', account: 'private', notes: 'private' },
+    fetchPage(nextPage, options) {
+      return new Promise(resolve => calls.push({ page: nextPage, ...options, resolve }))
+    },
+  })
+  assert.deepEqual(summary(calls), [['popular', 1], ['recent', 1]])
+  assert.equal(calls[0].signal, controller.signal)
+  assert.notEqual(calls[1].signal, controller.signal)
+  assert.equal(calls[1].signal.aborted, false)
+  for (const call of calls) {
+    assert.deepEqual(call.filters, { genre: 'romantic-comedy', age: 'PG', sort: call.filters.sort })
+  }
+  calls[1].resolve(page(['r1', 'r2', 'r3']))
+  calls[0].resolve(page(['p1', 'p2', 'p3', 'p4', 'p5', 'p6']))
+  const result = await pending
+  assert.deepEqual(ids(result), ['p1', 'p2', 'r1', 'p3', 'p4', 'r2', 'p5', 'p6', 'r3'])
+  assert.equal(result.hasMore, true)
+})
+
+test('drops duplicates across both sources and batches while keeping independent exhausted cursors', async () => {
+  const calls = []
+  const options = { fetchPage(nextPage, { filters }) {
+    calls.push({ page: nextPage, filters })
+    if (filters.sort === 'recent') return page(['p1', 'r1'], false)
+    return nextPage === 1 ? page(['p1', 'p2', 'p1', 'p3']) : page(['r1', 'p3', 'p4'], false)
+  } }
+  const first = await loadRecommendationPool(undefined, options)
+  const second = await loadRecommendationPool(first.state, options)
+  const exhausted = await loadRecommendationPool(second.state, options)
+  assert.deepEqual(ids(first), ['p1', 'p2', 'r1', 'p3'])
+  assert.deepEqual(ids(second), ['p4'])
+  assert.deepEqual(ids(exhausted), [])
+  assert.deepEqual(summary(calls), [['popular', 1], ['recent', 1], ['popular', 2]])
+  assert.equal(second.hasMore, false)
+  assert.equal(exhausted.hasMore, false)
+})
+
+test('a failing companion retries the same cursor once, then parks without slowing further pages', async () => {
+  const calls = []
+  const options = { fetchPage(nextPage, { filters }) {
+    calls.push({ page: nextPage, filters })
+    if (filters.sort === 'recent') throw Error('supplement unavailable')
+    return page(['p' + nextPage], nextPage < 3)
+  } }
+  const first = await loadRecommendationPool(undefined, options)
+  const second = await loadRecommendationPool(first.state, options)
+  const third = await loadRecommendationPool(second.state, options)
+  assert.deepEqual(ids(first), ['p1'])
+  assert.deepEqual(ids(second), ['p2'])
+  assert.deepEqual(ids(third), ['p3'])
+  assert.deepEqual(summary(calls), [['popular', 1], ['recent', 1], ['popular', 2], ['recent', 1], ['popular', 3]])
+  assert.equal(first.hasMore, true)
+  assert.equal(third.hasMore, true)
+  await assert.rejects(loadRecommendationPool(third.state, options), /supplement unavailable/)
+  assert.deepEqual(summary(calls).slice(-1), [['recent', 1]])
+  const recovered = await loadRecommendationPool(third.state, { fetchPage(nextPage,{filters}) {
+    assert.equal(nextPage, 1)
+    assert.equal(filters.sort, 'recent')
+    return page(['r1'], false)
+  } })
+  assert.deepEqual(ids(recovered), ['r1'])
+  assert.equal(recovered.hasMore, false)
+})
+
+test('advances a recovered feed independently and tolerates missing popular results', async () => {
+  const calls = []
+  let unavailable = true
+  const options = { fetchPage(nextPage, { filters }) {
+    calls.push({ page: nextPage, filters })
+    if (filters.sort === 'popular' && unavailable) throw Error('primary unavailable')
+    return filters.sort === 'popular' ? page(['p1']) : page(['r' + nextPage], nextPage < 2)
+  } }
+  const first = await loadRecommendationPool(undefined, options)
+  unavailable = false
+  const second = await loadRecommendationPool(first.state, options)
+  assert.deepEqual(ids(first), ['r1'])
+  assert.deepEqual(ids(second), ['p1', 'r2'])
+  assert.deepEqual(summary(calls), [['popular', 1], ['recent', 1], ['popular', 1], ['recent', 2]])
+})
+
+test('a total outage exposes the preferred provider error and leaves page state available for retry', async () => {
+  const first = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) { return page([filters.sort + '1']) } })
+  const preferred = Error('primary offline')
+  const seen = []
+  await assert.rejects(loadRecommendationPool(first.state, { fetchPage(nextPage, { filters }) {
+    seen.push([filters.sort, nextPage])
+    throw filters.sort === 'popular' ? preferred : Error('recent offline')
+  } }), error => error === preferred)
+  const recovered = await loadRecommendationPool(first.state, { fetchPage(nextPage, { filters }) {
+    seen.push([filters.sort, nextPage])
+    return page([filters.sort + '2'], false)
+  } })
+  assert.deepEqual(seen, [['popular', 2], ['recent', 2], ['popular', 2], ['recent', 2]])
+  assert.deepEqual(ids(recovered), ['popular2', 'recent2'])
+})
+
+test('empty but nonterminal pages advance without losing the next opportunity', async () => {
+  const calls = []
+  const options = { fetchPage(nextPage, { filters }) {
+    calls.push({ page: nextPage, filters })
+    if (filters.sort === 'recent') return page([], false)
+    return nextPage === 1 ? page([]) : page(['p2'], false)
+  } }
+  const first = await loadRecommendationPool(undefined, options)
+  assert.deepEqual(ids(first), [])
+  assert.equal(first.hasMore, true)
+  assert.deepEqual(ids(await loadRecommendationPool(first.state, options)), ['p2'])
+  assert.deepEqual(summary(calls), [['popular', 1], ['recent', 1], ['popular', 2]])
+})
+
+test('abort before or during a request does not publish candidate pages or advance the input state', async () => {
+  const first = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) { return page([filters.sort + '1']) } })
+  const controller = new AbortController()
+  const reason = new DOMException('Changed genre', 'AbortError')
+  const calls = []
+  const pending = loadRecommendationPool(first.state, {
+    signal: controller.signal,
+    fetchPage(nextPage, options) {
+      return new Promise(resolve => calls.push({ page: nextPage, ...options, resolve }))
+    },
+  })
+  calls[0].resolve(page(['stale']))
+  controller.abort(reason)
+  assert.equal(calls[1].signal.aborted, true)
+  await assert.rejects(pending, error => error === reason)
+  calls[1].resolve(page(['also-stale']))
+  await assert.rejects(loadRecommendationPool(first.state, {
+    signal: controller.signal,
+    fetchPage() { assert.fail('an already-aborted deck called the catalog') },
+  }), error => error === reason)
+  const fresh = await loadRecommendationPool(first.state, { fetchPage(nextPage, { filters }) {
+    assert.equal(nextPage, 2)
+    return page([filters.sort + '2'])
+  } })
+  assert.deepEqual(ids(fresh), ['popular2', 'recent2'])
+})
+
+test('changing either public filter resets the cursors and previously seen candidate IDs', async () => {
+  const options = {
+    filters: { genre: 'action', age: 'PG' },
+    fetchPage: (offset, { filters }) => {
+      assert.equal(offset, 1)
+      return page([filters.sort + '1'])
+    },
+  }
+  const first = await loadRecommendationPool(undefined, options)
+  const otherGenre = await loadRecommendationPool(first.state, { ...options, filters: { genre: 'drama', age: 'PG' } })
+  const otherAge = await loadRecommendationPool(first.state, { ...options, filters: { genre: 'action', age: 'R' } })
+  assert.deepEqual(ids(first), ids(otherGenre))
+  assert.deepEqual(ids(first), ids(otherAge))
+})
+
+test('the real catalog adapter applies theme and safety filters to both public lanes', async (t) => {
+  const calls = []
+  const categories = [
+    { type: 'categories', id: 'romance', attributes: { slug: 'romance', title: 'Romance' } },
+    { type: 'categories', id: 'comedy', attributes: { slug: 'comedy', title: 'Comedy' } },
+  ]
+  const resource = (id, attributes = {}, tags = categories) => ({
+    type: 'anime', id,
+    attributes: { canonicalTitle: 'Title ' + id, ageRating: 'PG', nsfw: false, status: 'finished', ...attributes },
+    relationships: { categories: { data: tags.map(({ id }) => ({ type: 'categories', id })) } },
+  })
+  t.mock.method(globalThis, 'fetch', async (address, init) => {
+    const url = new URL(address)
+    calls.push({ params: url.searchParams, init })
+    const recent = url.searchParams.get('sort') === '-startDate'
+    const data = recent ? [
+      resource('11'), resource('21'), resource('22', { status: 'upcoming' }),
+      resource('23', { ageRating: 'R' }), resource('24', { nsfw: true }),
+    ] : [
+      resource('11'), resource('12'), resource('13', {}, categories.slice(0, 1)),
+    ]
+    return Response.json({ data, included: categories, meta: { count: data.length } })
+  })
+  const result = await loadRecommendationPool(undefined, { filters: { genre: 'romantic-comedy', age: 'PG' } })
+  assert.deepEqual(ids(result), ['kitsu-11', 'kitsu-12', 'kitsu-21'])
+  assert.equal(result.hasMore, false)
+  assert.deepEqual(calls.map(({ params }) => params.get('sort')), ['popularityRank', '-startDate'])
+  for (const { params, init } of calls) {
+    assert.equal(params.get('filter[categories]'), 'romance,comedy')
+    assert.equal(params.get('filter[ageRating]'), 'PG')
+    assert.equal(params.get('page[offset]'), '0')
+    assert.equal(params.has('filter[text]'), false)
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.body, undefined)
+  }
+  assert.equal(calls[0].params.has('filter[status]'), false)
+  assert.equal(calls[1].params.get('filter[status]'), 'current,finished')
+})
+
+test('a responsive popular page waits at most two seconds for a stalled recent page', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const controller = new AbortController()
+  let supplemental
+  let finished = false
+  const resultPromise = loadRecommendationPool(undefined, {
+    signal: controller.signal,
+    fetchPage(_, { signal, filters }) {
+      if (filters.sort === 'popular') return page(['p1'])
+      supplemental = signal
+      return new Promise(() => {})
+    },
+  }).then(value => {
+    finished = true
+    return value
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(1999)
+  assert.equal(finished, false)
+  assert.equal(supplemental.aborted, false)
+  t.mock.timers.tick(1)
+  assert.deepEqual(ids(await resultPromise), ['p1'])
+  assert.equal(supplemental.aborted, true)
+  assert.equal(controller.signal.aborted, false)
+})
+
+test('the recent lane retains the provider timeout when the popular lane rejects', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let supplemental
+  let complete
+  const pending = loadRecommendationPool(undefined, {
+    fetchPage(_, { signal, filters }) {
+      if (filters.sort === 'popular') throw Error('primary offline')
+      supplemental = signal
+      return new Promise(resolve => { complete = resolve })
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(6000)
+  assert.equal(supplemental.aborted, false)
+  complete(page(['r1'], false))
+  assert.deepEqual(ids(await pending), ['r1'])
+})
+
+test('an empty or duplicate-only popular batch does not cut short its useful recent companion', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) { return page([filters.sort + '1']) } })
+  for (const popular of [[], ['popular1']]) {
+    let supplemental
+    let finish
+    const pending = loadRecommendationPool(first.state, { fetchPage(_, { signal, filters }) {
+      if (filters.sort === 'popular') return page(popular)
+      supplemental = signal
+      return new Promise(resolve => { finish = resolve })
+    } })
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(2500)
+    assert.equal(supplemental.aborted, false)
+    finish(page(['recent2']))
+    assert.deepEqual(ids(await pending), ['recent2'])
+  }
+})
+
+test('tries a parked lane once when the only healthy lane fails outright', async () => {
+  const calls = []
+  const primary = Error('primary offline')
+  const s1 = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) {
+    if (filters.sort === 'recent') throw Error('recent offline')
+    return page(['popular1'])
+  } })
+  const s2 = await loadRecommendationPool(s1.state, { fetchPage(_, { filters }) {
+    if (filters.sort === 'recent') throw Error('recent offline')
+    return page(['popular2'])
+  } })
+  const result = await loadRecommendationPool(s2.state, { fetchPage(nextPage,{filters}) {
+    calls.push([filters.sort,nextPage])
+    if (filters.sort === 'popular') throw primary
+    return page(['recent1'], false)
+  } })
+  assert.deepEqual(calls, [['popular', 3], ['recent', 1]])
+  assert.deepEqual(ids(result), ['recent1'])
+  assert.equal(result.hasMore, true)
+})
