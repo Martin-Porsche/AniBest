@@ -8,6 +8,8 @@ import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normali
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
 import { sync } from './sync.js'
+import { renderProfile } from './profile-view.js'
+import { PROFILE_BIO_LIMIT, normalizePrivateBio, normalizePrivateAvatar, prepareProfileAvatar } from './profile-data.js'
 import { recommendationDeck } from './recommendations.js'
 import { loadRecommendationPool } from './discovery-pool.js'
 import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
@@ -51,6 +53,7 @@ let loginBusy = false
 let localeSave = null
 let deferredLocale = null
 let localeVersion = 0
+let privateProfile = null
 
 const catalogCache = new Map()
 const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
@@ -232,6 +235,7 @@ function library() {
   return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses: Object.fromEntries(Object.keys(statuses).map((id) => [id, statusLabel(id)])), byId, cover, safe, h })
 }
 function render() {
+  discardPrivateProfile()
   // A full render replaces any editor; apply a locale deferred for its draft now.
   if (deferredLocale) {
     setLocale(deferredLocale)
@@ -239,7 +243,7 @@ function render() {
   }
   retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog><dialog class="dialog profile-dialog" id="private-profile" aria-labelledby="private-profile-title" aria-describedby="private-profile-description"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', tr(...label))).join(''),
     session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
     view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'))
@@ -398,6 +402,7 @@ function setSession(next, event) {
   }
   ++loadVersion
   ++authVersion
+  discardPrivateProfile()
   ++localeVersion
   localeSave = null
   deferredLocale = null
@@ -557,10 +562,10 @@ function renderEntryFields() {
 function account({ email = '', focus = '' } = {}) {
   const dialog = document.querySelector('#account')
   const content = session?.user
-    ? h('<p>$0 <strong>$1</strong></p><p>$2</p><button class="button button-secondary" data-action="sign-out">$3</button>',
+    ? h('<p>$0 <strong>$1</strong></p><p>$2</p><button type="button" class="button button-primary" data-action="profile-open">$4</button><button type="button" class="button button-secondary" data-action="sign-out">$3</button>',
       tr('Přihlášený účet:', 'Signed in as:'), safe(session.user.email),
       tr('Záznamy tohoto účtu se ukládají do databáze. Místní demo je oddělené.', 'Your library is saved to this account. The local demo stays separate.'),
-      tr('Odhlásit se', 'Sign out'))
+      tr('Odhlásit se', 'Sign out'), tr('Můj profil', 'My profile'))
     : sync.configured
       ? h('<form id="login-form" class="form-stack"><p>$0</p><label class="field">$1<input type="email" name="email" autocomplete="email" required value="$2"></label><button class="button button-primary" type="submit">$3</button></form>',
         tr('Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.', 'Use the same email on mobile and desktop. Demo entries don’t transfer to your account.'),
@@ -576,6 +581,163 @@ function account({ email = '', focus = '' } = {}) {
   dialog.showModal()
   if (focus) dialog.querySelector(focus)?.focus()
 }
+
+function discardPrivateProfile() {
+  const state = privateProfile
+  privateProfile = null
+  state?.controller.abort()
+}
+function livePrivateProfile(state) {
+  return state && state === privateProfile && state.userId === session?.user?.id &&
+    state.dialog.open && state.dialog.isConnected
+}
+function drawPrivateProfile(state) {
+  state.dialog.innerHTML = renderProfile(state, safe, h)
+}
+function privateProfileStatus(state, message, error = false) {
+  const status = state.dialog.querySelector('[data-profile-status]')
+  if (status) {
+    status.dataset.error = String(error)
+    status.textContent = message
+  }
+}
+function refreshProfileControls(state) {
+  const form = state.dialog.querySelector('#private-profile-form')
+  if (!form) return
+  const avatar = state.dialog.querySelector('#profile-avatar-image')
+  if (avatar) {
+    if (state.avatar) {
+      if (avatar.getAttribute('src') !== state.avatar) avatar.src = state.avatar
+    } else avatar.removeAttribute('src')
+    avatar.hidden = !state.avatar
+  }
+  const empty = state.dialog.querySelector('#profile-avatar-empty')
+  if (empty) empty.hidden = Boolean(state.avatar)
+  const remove = state.dialog.querySelector('[data-action="profile-remove-avatar"]')
+  if (remove) remove.hidden = !state.avatar && !state.processing
+  const size = [...state.bio].length
+  const count = state.dialog.querySelector('[data-profile-count]')
+  if (count) count.textContent = new Intl.NumberFormat(currentLocale).format(size) + ' / ' + PROFILE_BIO_LIMIT
+  const submit = form.querySelector('button[type="submit"]')
+  if (submit) {
+    if (state.busy || state.processing || size > PROFILE_BIO_LIMIT) submit.setAttribute('aria-disabled', 'true')
+    else submit.removeAttribute('aria-disabled')
+  }
+  const bio = form.elements.namedItem('bio')
+  bio.readOnly = state.busy
+  if (size > PROFILE_BIO_LIMIT) bio.setAttribute('aria-invalid', 'true')
+  else bio.removeAttribute('aria-invalid')
+  form.querySelectorAll('input, [data-action="profile-remove-avatar"], [data-action="close"]').forEach((el) => {
+    if (state.busy) el.setAttribute('aria-disabled', 'true')
+    else el.removeAttribute('aria-disabled')
+  })
+}
+function profileError(error, saving = false) {
+  if (error?.code === 'PROFILE_SCHEMA_REQUIRED') return tr('Profil zatím není v databázi dostupný.', 'The profile is not available in the database yet.')
+  return saving
+    ? tr('Profil se nepodařilo uložit. Zkus to znovu.', "Couldn't save your profile. Try again.")
+    : tr('Profil se nepodařilo načíst. Zkus to znovu.', "Couldn't load your profile. Try again.")
+}
+async function loadProfileEditor(state) {
+  if (!livePrivateProfile(state)) return
+  state.mode = 'loading'
+  drawPrivateProfile(state)
+  state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
+  try {
+    const saved = await sync.loadPrivateProfile(state.userId, { signal: state.controller.signal })
+    if (!livePrivateProfile(state)) return
+    state.bio = normalizePrivateBio(saved.bio)
+    state.avatar = normalizePrivateAvatar(saved.avatar)
+    state.baseline = { bio: state.bio, avatar: state.avatar }
+    state.mode = 'ready'
+    drawPrivateProfile(state)
+    refreshProfileControls(state)
+    state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
+  } catch (error) {
+    if (!livePrivateProfile(state)) return
+    state.mode = 'error'
+    drawPrivateProfile(state)
+    privateProfileStatus(state, profileError(error), true)
+    state.dialog.querySelector('[data-action="profile-retry"]')?.focus({ preventScroll: true })
+  }
+}
+function openPrivateProfile() {
+  if (!session?.user?.id || privateProfile) return
+  const dialog = document.querySelector('#private-profile')
+  const state = { dialog, userId: session.user.id, controller: new AbortController(), mode: 'loading',
+    bio: '', avatar: null, baseline: null, busy: false, processing: false, fileVersion: 0 }
+  privateProfile = state
+  document.querySelector('#account[open]')?.close()
+  drawPrivateProfile(state)
+  dialog.showModal()
+  void loadProfileEditor(state)
+}
+async function selectProfileAvatar(input) {
+  const state = privateProfile
+  if (!livePrivateProfile(state) || state.mode !== 'ready' || state.busy || !input.files?.length) return
+  const file = input.files[0]
+  input.value = ''
+  const ticket = ++state.fileVersion
+  state.processing = true
+  refreshProfileControls(state)
+  privateProfileStatus(state, tr('Připravuju fotku…', 'Preparing your photo…'))
+  try {
+    const avatar = await prepareProfileAvatar(file)
+    if (!livePrivateProfile(state) || ticket !== state.fileVersion) return
+    state.avatar = normalizePrivateAvatar(avatar)
+    privateProfileStatus(state, tr('Fotka je připravená. Změnu potvrdíš uložením.', 'Photo ready. Save to apply it.'))
+  } catch {
+    if (!livePrivateProfile(state) || ticket !== state.fileVersion) return
+    privateProfileStatus(state, tr('Zkus fotku ve formátu JPG, PNG nebo WebP do 8 MB. HEIC nejdřív převeď na JPG.',
+      'Try a JPG, PNG or WebP under 8 MB. Convert HEIC to JPG first.'), true)
+  } finally {
+    if (livePrivateProfile(state) && ticket === state.fileVersion) {
+      state.processing = false
+      refreshProfileControls(state)
+    }
+  }
+}
+async function persistPrivateProfile(form) {
+  const state = privateProfile
+  if (!livePrivateProfile(state) || state.mode !== 'ready' || state.busy || state.processing) return
+  state.bio = form.elements.namedItem('bio').value
+  let value
+  try {
+    if ([...state.bio].length > PROFILE_BIO_LIMIT) throw new RangeError()
+    value = { bio: normalizePrivateBio(state.bio), avatar: normalizePrivateAvatar(state.avatar) }
+  } catch {
+    privateProfileStatus(state, tr('Zkontroluj bio. Může mít nejvýš 160 znaků.', 'Check your bio. It can be up to 160 characters.'), true)
+    return
+  }
+  const patch = {}
+  for (const field of ['bio', 'avatar']) {
+    if (value[field] !== state.baseline[field]) patch[field] = value[field]
+  }
+  if (!Object.keys(patch).length) {
+    privateProfileStatus(state, tr('Nemáš žádné změny k uložení.', 'No changes to save.'))
+    return
+  }
+  state.busy = true
+  refreshProfileControls(state)
+  privateProfileStatus(state, tr('Ukládám profil…', 'Saving your profile…'))
+  try {
+    const saved = await sync.savePrivateProfile(state.userId, patch, { signal: state.controller.signal })
+    if (!livePrivateProfile(state)) return
+    state.bio = normalizePrivateBio(saved.bio)
+    state.avatar = normalizePrivateAvatar(saved.avatar)
+    state.baseline = { bio: state.bio, avatar: state.avatar }
+    form.elements.namedItem('bio').value = state.bio
+    privateProfileStatus(state, tr('Profil je uložený.', 'Profile saved.'))
+  } catch (error) {
+    if (livePrivateProfile(state)) privateProfileStatus(state, profileError(error, true), true)
+  } finally {
+    if (livePrivateProfile(state)) {
+      state.busy = false
+      refreshProfileControls(state)
+    }
+  }
+}
+
 function accountFeedback(message, error = false) {
   const feedback = document.querySelector('#account[open] [data-account-message]')
   if (feedback) {
@@ -588,12 +750,13 @@ function accountFocus(active) {
   if (active?.matches('input[name="email"]')) return 'input[name="email"]'
   if (active?.matches('#login-form button[type="submit"]')) return '#login-form button[type="submit"]'
   if (active?.dataset.action === 'sign-out') return '[data-action="sign-out"]'
+  if (active?.dataset.action === 'profile-open') return '[data-action="profile-open"]'
   return '[data-action="close"]'
 }
 function applyLocale(locale) {
   if (locale === currentLocale) { deferredLocale = null; return }
   // An external profile refresh should not discard an unsaved editor form.
-  if (document.querySelector('#editor[open]')) { deferredLocale = locale; return }
+  if (document.querySelector('#editor[open], #private-profile[open]')) { deferredLocale = locale; return }
   deferredLocale = null
   const openAccount = document.querySelector('#account[open]')
   const email = openAccount?.querySelector('input[name="email"]')?.value ?? ''
@@ -711,17 +874,31 @@ function wireSwipe() {
 app.addEventListener('error', (event) => {
   if (event.target.matches?.('img.catalog-poster')) event.target.hidden = true
 }, true)
+app.addEventListener('cancel', (event) => {
+  if (event.target.id === 'private-profile' && privateProfile?.busy) event.preventDefault()
+}, true)
 app.addEventListener('close', (event) => {
-  if (event.target.id === 'editor') {
-    stopEditorSearch(event.target)
+  const id = event.target.id
+  if (id === 'private-profile' && event.target.open) return
+  if (id === 'private-profile' && privateProfile?.dialog === event.target && !event.target.open) {
+    discardPrivateProfile()
+    event.target.replaceChildren()
+  }
+  if (id === 'editor') stopEditorSearch(event.target)
+  if (id === 'editor' || id === 'private-profile') {
     if (deferredLocale) {
       redrawAfterDialog = false
       applyLocale(deferredLocale)
     }
   }
-  if (redrawAfterDialog) { redrawAfterDialog = false; rerender('.page-title') }
+  if (redrawAfterDialog && !document.querySelector('dialog[open]')) { redrawAfterDialog = false; rerender('.page-title') }
 }, true)
 app.addEventListener('input', (event) => {
+  if (event.target.matches('#private-profile-form textarea[name="bio"]') && livePrivateProfile(privateProfile)) {
+    privateProfile.bio = event.target.value
+    refreshProfileControls(privateProfile)
+    return
+  }
   if (event.target.id === 'title-search' && !editId) {
     search = event.target.value
     queueEditorSearch(event.target.closest('#editor'))
@@ -729,6 +906,7 @@ app.addEventListener('input', (event) => {
 })
 app.addEventListener('change', (event) => {
   const select = event.target
+  if (select.id === 'profile-avatar-file') { void selectProfileAvatar(select); return }
   if (select.id === 'account-language' && select.closest('#account')?.open) {
     void changeLocale(select)
     return
@@ -746,6 +924,7 @@ app.addEventListener('change', (event) => {
   }
 })
 app.addEventListener('click', async (event) => {
+  if (privateProfile?.busy && event.target.closest('.profile-file')) { event.preventDefault(); return }
   const btn = event.target.closest('button[data-action]')
   if (!btn) return
   const { action,id } = btn.dataset
@@ -753,7 +932,21 @@ app.addEventListener('click', async (event) => {
     if (loading) { show(tr('Načítám knihovnu…', 'Loading your library…')); return }
     return account()
   }
-  if (action === 'close') return btn.closest('dialog').close()
+  if (action === 'close') {
+    const dialog = btn.closest('dialog')
+    if (dialog?.id === 'private-profile' && privateProfile?.busy) return
+    return dialog?.close()
+  }
+  if (action === 'profile-open') return openPrivateProfile()
+  if (action === 'profile-retry' && privateProfile?.mode === 'error') return loadProfileEditor(privateProfile)
+  if (action === 'profile-remove-avatar' && livePrivateProfile(privateProfile) && !privateProfile.busy) {
+    ++privateProfile.fileVersion
+    privateProfile.processing = false
+    privateProfile.avatar = null
+    refreshProfileControls(privateProfile)
+    privateProfile.dialog.querySelector('#profile-avatar-file')?.focus({ preventScroll: true })
+    return privateProfileStatus(privateProfile, tr('Fotka se odebere po uložení.', 'The photo will be removed when you save.'))
+  }
   if (action === 'refresh') return refresh(true)
   if (action === 'increment-progress') return incrementProgress(id)
   if (action === 'filter') { filter = id; return rerender('[data-action="filter"][aria-pressed=true]') }
@@ -829,6 +1022,7 @@ app.addEventListener('click', async (event) => {
 app.addEventListener('submit', async (event) => {
   event.preventDefault()
   const form = event.target
+  if (form.id === 'private-profile-form') return persistPrivateProfile(form)
   if (form.id === 'entry-form' && editId) {
     const data = new FormData(form)
     const note = data.get('note')

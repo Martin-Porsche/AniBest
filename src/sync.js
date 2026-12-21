@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { normalizeCatalogAnime, normalizeWatchedEpisodes } from "./domain.js";
 import { normalizeLocale, tr } from "./i18n.js";
+import { normalizePrivateBio, normalizePrivateAvatar } from "./profile-data.js";
 
 function publicApiKey(key) {
   if (/^sb_publishable_[A-Za-z0-9_-]{16,}$/.test(key)) return true;
@@ -54,6 +55,95 @@ const snapshotColumns = legacyColumns + ",anime";
 const progressColumn = "watched_episodes";
 const progressRpc = "increment_watch_progress";
 const pageSize = 500;
+
+const profileColumns = "user_id,bio,avatar_jpeg";
+const profileAbortTimeout = 10000;
+
+function profileSchemaNeeded() {
+  return Object.assign(
+    new Error(tr("Soukromý profil vyžaduje aktualizaci databáze.", "Private profiles require a database update.")),
+    { code: "PROFILE_SCHEMA_REQUIRED" },
+  );
+}
+
+function profileAccountChanged() {
+  return Object.assign(new Error("Account changed"), { code: "PROFILE_ACCOUNT_CHANGED" });
+}
+
+function profileRequestFailed() {
+  return new Error(tr("Soukromý profil se nepodařilo načíst nebo uložit.", "Could not load or save your private profile."));
+}
+
+async function requestPrivateProfile(expectedUserId, profile, signal) {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  const timeout = setTimeout(() => {
+    controller.abort(new DOMException("Private profile request timed out", "TimeoutError"));
+  }, profileAbortTimeout);
+  signal?.addEventListener("abort", abort, { once: true });
+  let rejectAbort;
+  const aborted = new Promise((_, reject) => {
+    rejectAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener("abort", rejectAbort, { once: true });
+  });
+  try {
+    // The SDK's session lookup cannot be aborted; do not keep the UI waiting for it.
+    return await Promise.race([fetchPrivateProfile(expectedUserId, profile, controller.signal), aborted]);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+    controller.signal.removeEventListener("abort", rejectAbort);
+  }
+}
+
+async function fetchPrivateProfile(expectedUserId, profile, signal) {
+  const { data: current, error } = await requireClient().auth.getSession();
+  signal.throwIfAborted();
+  if (error) throw error;
+  const session = current?.session;
+  if (!expectedUserId || session?.user?.id !== expectedUserId || !session.access_token) throw profileAccountChanged();
+
+  // Capture this specific session's bearer so an account switch cannot send the request as another user.
+  const url = new URL("rest/v1/account_profiles", endpoint.endsWith("/") ? endpoint : endpoint + "/");
+  url.searchParams.set("select", profileColumns);
+  const headers = { apikey: configuredKey, Authorization: "Bearer " + session.access_token };
+  const options = { cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", headers, signal };
+  if (profile === undefined) {
+    url.searchParams.set("user_id", "eq." + expectedUserId);
+  } else {
+    url.searchParams.set("on_conflict", "user_id");
+    const row = { user_id: expectedUserId, ...profile };
+    // Only sent columns participate in ON CONFLICT SET, so unrelated device edits survive.
+    url.searchParams.set("columns", Object.keys(row).join(","));
+    options.method = "POST";
+    headers["Content-Type"] = "application/json";
+    headers.Prefer = "resolution=merge-duplicates,return=representation,missing=default";
+    options.body = JSON.stringify(row);
+  }
+  const response = await fetch(url, options);
+  signal.throwIfAborted();
+  const payload = await response.json().catch(() => null);
+  signal.throwIfAborted();
+  if (!response.ok) {
+    if (["42P01", "PGRST204", "PGRST205"].includes(payload?.code)) throw profileSchemaNeeded();
+    throw profileRequestFailed();
+  }
+  if (!Array.isArray(payload)) throw profileRequestFailed();
+  if (profile === undefined && payload.length === 0) return { bio: "", avatar: null };
+  const row = payload[0];
+  if (payload.length !== 1 || row?.user_id !== expectedUserId) throw profileRequestFailed();
+  if (profile !== undefined && Object.entries(profile).some(([column, value]) => row[column] !== value)) {
+    throw profileRequestFailed();
+  }
+  if (!Object.hasOwn(row, "avatar_jpeg")) throw profileRequestFailed();
+  try {
+    normalizePrivateBio(row.bio);
+    return { bio: row.bio, avatar: normalizePrivateAvatar(row.avatar_jpeg) };
+  } catch {
+    throw profileRequestFailed();
+  }
+}
 
 function requireClient() {
   if (!client) throw new Error("Synchronizace zatím není nastavená.");
@@ -118,6 +208,22 @@ export const sync = {
     const { data, error } = await requireClient().auth.getUser();
     if (error) throw error;
     return data.user;
+  },
+
+  async loadPrivateProfile(expectedUserId, { signal } = {}) {
+    return requestPrivateProfile(expectedUserId, undefined, signal);
+  },
+
+  async savePrivateProfile(expectedUserId, patch, { signal } = {}) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new TypeError("Invalid private profile changes.");
+    const profile = {};
+    if (Object.hasOwn(patch, "bio")) profile.bio = normalizePrivateBio(patch.bio);
+    if (Object.hasOwn(patch, "avatar")) {
+      if (patch.avatar === undefined) throw new TypeError("Invalid profile picture.");
+      profile.avatar_jpeg = normalizePrivateAvatar(patch.avatar);
+    }
+    if (!Object.keys(profile).length) throw new TypeError("No private profile changes provided.");
+    return requestPrivateProfile(expectedUserId, profile, signal);
   },
 
   async saveLocale(locale, expectedUserId) {

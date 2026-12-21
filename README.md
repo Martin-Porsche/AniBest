@@ -48,3 +48,9 @@ V nabídce účtu lze přepnout **English / Čeština**. Výchozí je angličtin
 U rozkoukaného titulu v knihovně přičte tlačítko **+1** jeden díl. Počet lze opravit v **Upravit**. Dosažení poslední epizody stav automaticky nemění. Pokud katalog celkový počet nezná, zobrazuje se jen počet zhlédnutých dílů.
 
 Pro počítadlo v přihlášeném účtu aplikuj po migraci katalogu také `supabase/migrations/202612200003_episode_progress.sql` před nasazením této verze webu. Bez přihlášení je postup uložen jen v aktuálním prohlížeči.
+
+## Soukromý profil
+
+Přihlášený uživatel může v **Account → My profile** upravit bio do 160 znaků nebo nahrát profilovku z JPG, PNG či WebP. Náhled se před uložením ořízne a zmenší; původní soubor ani jeho metadata se neposílají. Profil není veřejný a nepoužívá veřejné odkazy. Bio a fotka se uloží najednou k vlastnímu účtu.
+
+Před nasazením aplikuj `supabase/migrations/202612210004_private_profile.sql`. Lokální demo nepotřebuje ani nezobrazuje soukromý profil.
