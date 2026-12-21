@@ -111,9 +111,9 @@ test('discovery builds bounded Kitsu offsets and uses unfiltered counts for pagi
       links: { next: 'https://not-kitsu.test/never-fetch-this' },
     })
   })
-  assert.deepEqual(await discoverAnime(0), { items: [], hasMore: false })
-  assert.deepEqual(await discoverAnime(1001), { items: [], hasMore: false })
-  assert.deepEqual(await discoverAnime(2), { items: [], hasMore: true })
+  assert.deepEqual(await discoverAnime(0), { items: [], related: [], seriesMetadata: [], hasMore: false })
+  assert.deepEqual(await discoverAnime(1001), { items: [], related: [], seriesMetadata: [], hasMore: false })
+  assert.deepEqual(await discoverAnime(2), { items: [], related: [], seriesMetadata: [], hasMore: true })
   const last = await discoverAnime(3)
   assert.equal(last.items[0].id, 'kitsu-14')
   assert.equal(last.hasMore, false)
@@ -365,4 +365,217 @@ test('Romcom requires both exact romance and comedy tags without relabeling the 
   assert.deepEqual(items.map(({ id, genre, ageRating }) => [id, genre, ageRating]), [['kitsu-41', 'Drama', 'PG']])
   const saved = normalizeEntry({ anime_id: items[0].id, anime: items[0], status: 'planned' })
   assert.equal(saved.anime.genre, 'Drama')
+})
+
+
+function seriesAnime(id, attributes, links = [], tags = []) {
+  const resource = anime(id, { subtype: 'TV', ...attributes }, tags)
+  resource.relationships.mediaRelationships = { data: links.map((id) => ({ id, type: 'mediaRelationships' })) }
+  return resource
+}
+
+function seriesLink(id, role, target, type = 'anime') {
+  return { id, type: 'mediaRelationships', attributes: { role }, relationships: { destination: { data: { id: target, type } } } }
+}
+
+function mhacatalog() {
+  const first = seriesAnime('11469', { canonicalTitle: 'Boku no Hero Academia', titles: { en: 'My Hero Academia' }, startDate: '2016-04-03' }, ['s2'], ['school'])
+  const second = seriesAnime('12268', { canonicalTitle: 'Boku no Hero Academia 2', titles: { en: 'My Hero Academia Season 2' }, startDate: '2017-04-01' }, ['s1', 'recap', 'alternate', 'novel'], ['school'])
+  const third = seriesAnime('13881', { canonicalTitle: 'Boku no Hero Academia 3', titles: { en: 'My Hero Academia Season 3' }, startDate: '2018-04-07' }, ['s2previous'], ['school'])
+  const tag = category('school', 'school-life', 'School Life')
+  const s1Metadata = { id: first.id, type: 'anime', attributes: first.attributes }
+  const s2Metadata = { id: second.id, type: 'anime', attributes: second.attributes }
+  const firstPage = { data: first, included: [tag, seriesLink('s2', 'sequel', second.id), s2Metadata] }
+  const secondPage = { data: second, included: [
+    tag, seriesLink('s1', 'prequel', first.id), s1Metadata,
+    seriesLink('recap', 'prequel', '13313'),
+    seriesAnime('13313', { canonicalTitle: 'My Hero Academia Season 2: Hero Note', subtype: 'special' }),
+    seriesLink('alternate', 'side_story', '5000'),
+    seriesAnime('5000', { canonicalTitle: 'Boku no Hero Academia: Alternate' }),
+    seriesLink('novel', 'adaptation', '55', 'manga'),
+  ] }
+  const thirdPage = { data: third, included: [tag, seriesLink('s2previous', 'prequel', second.id), s2Metadata] }
+  return { first, second, third, firstPage, secondPage, thirdPage, tag }
+}
+
+test('discovery resolves MHA2 to MHA1 without treating its earlier recap or side story as a season', async (t) => {
+  const { firstPage, secondPage } = mhacatalog()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const parsed = new URL(url)
+    calls.push(parsed)
+    assert.equal(parsed.origin, 'https://kitsu.app')
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.referrerPolicy, 'no-referrer')
+    assert.deepEqual(init.headers, { Accept: 'application/vnd.api+json' })
+    assert.equal(parsed.searchParams.get('include'), 'categories,mediaRelationships.destination')
+    assert.equal(parsed.searchParams.get('fields[mediaRelationships]'), 'role,destination')
+    assert.equal(init.body, undefined)
+    if (parsed.pathname === '/api/edge/anime/11469') {
+      assert.deepEqual([...parsed.searchParams.keys()].sort(), ['fields[anime]', 'fields[categories]', 'fields[mediaRelationships]', 'include'])
+      return Response.json(firstPage)
+    }
+    assert.equal(parsed.pathname, '/api/edge/anime')
+    return Response.json({ ...secondPage, data: [secondPage.data] })
+  })
+  const result = await discoverAnime(1, { filters: { genre: 'school-life', age: 'PG', sort: 'recent' } })
+  assert.equal(calls.length, 2)
+  assert.deepEqual(result.items.map(({ id }) => id), ['kitsu-12268'])
+  assert.deepEqual(result.items[0].prerequisites, ['kitsu-11469'])
+  assert.equal(result.items[0].seasonHint, 2)
+  assert.deepEqual(result.items[0].titleAliases, ['My Hero Academia Season 2'])
+  assert.deepEqual(result.related.map(({ id }) => id), ['kitsu-11469'])
+  assert.deepEqual(result.related[0].prerequisites, [])
+  assert.equal(result.related[0].seriesDataIncomplete, false)
+  assert.deepEqual(result.seriesMetadata.map(({ id }) => id), ['kitsu-12268', 'kitsu-11469'])
+  assert.ok(result.seriesMetadata.every((row) => !('poster' in row)))
+})
+
+test('related candidates never bypass exact theme, strict public age, or response identity checks', async (t) => {
+  const { secondPage, firstPage } = mhacatalog()
+  const fixture = async (replacement) => {
+    const calls = []
+    const mock = t.mock.method(globalThis, 'fetch', async (url) => {
+      const parsed = new URL(url)
+      calls.push(parsed.pathname)
+      return Response.json(parsed.pathname.endsWith('/11469') ? replacement : { ...secondPage, data: [secondPage.data] })
+    })
+    try {
+      const result = await discoverAnime(1, { filters: { genre: 'school-life', age: 'PG' } })
+      assert.deepEqual(result.items[0].prerequisites, ['kitsu-11469'])
+      assert.deepEqual(result.related, [])
+      assert.deepEqual(calls, ['/api/edge/anime', '/api/edge/anime/11469'])
+      return result
+    } finally { mock.mock.restore() }
+  }
+  await fixture({ ...firstPage, included: [category('school', 'romance', 'Romance'), ...firstPage.included.slice(1)] })
+  await fixture({ ...firstPage, included: [category('school', 'hentai', 'Hentai'), ...firstPage.included.slice(1)] })
+  const restricted = await fixture({ ...firstPage, data: { ...firstPage.data, attributes: { ...firstPage.data.attributes, ageRating: 'R18', nsfw: true } } })
+  assert.equal(restricted.seriesMetadata.find((row) => row.id === 'kitsu-11469').title, null)
+  await fixture({ ...firstPage, data: { ...firstPage.data, id: '7000' } })
+})
+
+test('an optional bounded two-link lookup can reach MHA1 from MHA3', async (t) => {
+  const { firstPage, secondPage, thirdPage } = mhacatalog()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { pathname } = new URL(url)
+    calls.push(pathname)
+    if (pathname.endsWith('/11469')) return Response.json(firstPage)
+    if (pathname.endsWith('/12268')) return Response.json(secondPage)
+    return Response.json({ ...thirdPage, data: [thirdPage.data] })
+  })
+  const result = await discoverAnime()
+  assert.deepEqual(calls, ['/api/edge/anime', '/api/edge/anime/12268', '/api/edge/anime/11469'])
+  assert.deepEqual(result.items[0].prerequisites, ['kitsu-12268'])
+  assert.deepEqual(result.related.map(({ id, prerequisites }) => [id, prerequisites]), [
+    ['kitsu-12268', ['kitsu-11469']], ['kitsu-11469', []],
+  ])
+})
+
+test('unverified numbered continuation survives as metadata only when lookup is unavailable', async (t) => {
+  const { secondPage } = mhacatalog()
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (new URL(url).pathname.endsWith('/11469')) return new Response(null, { status: 503 })
+    return Response.json({ ...secondPage, data: [secondPage.data], links: { next: 'https://other.invalid/private' } })
+  })
+  const result = await discoverAnime()
+  assert.equal(result.items[0].seasonHint, 2)
+  assert.deepEqual(result.items[0].prerequisites, ['kitsu-11469'])
+  assert.deepEqual(result.related, [])
+  assert.equal(result.seriesMetadata.find(({ id }) => id === 'kitsu-11469').seriesDataIncomplete, true)
+  assert.equal(result.hasMore, true)
+})
+
+
+test('finds an eligible first season through a public intermediate that fails the current theme', async (t) => {
+  const { firstPage, secondPage, thirdPage } = mhacatalog()
+  const wrongTheme = category('school', 'romance', 'Romance')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { pathname, searchParams } = new URL(url)
+    calls.push(pathname)
+    if (pathname.endsWith('/11469')) return Response.json(firstPage)
+    if (pathname.endsWith('/12268')) {
+      assert.match(searchParams.get('fields[anime]'), /\bstatus\b/)
+      return Response.json({ ...secondPage, included: [wrongTheme, ...secondPage.included.slice(1)] })
+    }
+    return Response.json({ ...thirdPage, data: [thirdPage.data] })
+  })
+  const result = await discoverAnime(1, { filters: { genre: 'school-life', sort: 'recent' } })
+  assert.deepEqual(calls, ['/api/edge/anime', '/api/edge/anime/12268', '/api/edge/anime/11469'])
+  assert.deepEqual(result.related.map(({ id }) => id), ['kitsu-11469'])
+  assert.deepEqual(result.seriesMetadata.find(({ id }) => id === 'kitsu-12268').prerequisites, ['kitsu-11469'])
+})
+
+test('the optional predecessor deadline aborts only that request and keeps the usable page', async (t) => {
+  const { secondPage } = mhacatalog()
+  const nativeTimeout = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback, limit, ...args) =>
+    nativeTimeout(callback, limit === 1350 ? 1 : limit, ...args))
+  let hydratedSignal
+  t.mock.method(globalThis, 'fetch', (url, { signal }) => {
+    if (new URL(url).pathname.endsWith('/11469')) {
+      hydratedSignal = signal
+      // Even if a fetch implementation ignores cancellation, the optional task must not block.
+      return new Promise(() => {})
+    }
+    return Promise.resolve(Response.json({ ...secondPage, data: [secondPage.data] }))
+  })
+  const result = await discoverAnime()
+  assert.equal(hydratedSignal.aborted, true)
+  assert.deepEqual(result.items.map(({ id }) => id), ['kitsu-12268'])
+  assert.deepEqual(result.related, [])
+})
+
+test('external cancellation aborts both discovery and its optional predecessor lookup', async (t) => {
+  const { secondPage } = mhacatalog()
+  const controller = new AbortController()
+  let hydratedSignal
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    if (new URL(url).pathname.endsWith('/11469')) {
+      hydratedSignal = signal
+      controller.abort()
+      return new Promise(() => {})
+    }
+    return Response.json({ ...secondPage, data: [secondPage.data] })
+  })
+  await assert.rejects(discoverAnime(1, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(hydratedSignal.aborted, true)
+})
+
+
+test('hydration confirms a typed prior series even when its resource was absent and the sequel is unnumbered', async (t) => {
+  const { firstPage, secondPage } = mhacatalog()
+  const sequel = {
+    ...secondPage.data,
+    attributes: { ...secondPage.data.attributes, canonicalTitle: 'The Next Journey', titles: { en: 'The Next Journey' } },
+  }
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (new URL(url).pathname.endsWith('/11469')) return Response.json(firstPage)
+    return Response.json({ data: [sequel], included: secondPage.included.filter(({ id }) => id !== '11469') })
+  })
+  const result = await discoverAnime()
+  assert.equal(result.items[0].seasonHint, null)
+  assert.deepEqual(result.items[0].prerequisites, ['kitsu-11469'])
+  assert.equal(result.items[0].seriesDataIncomplete, false)
+  assert.deepEqual(result.related.map(({ id }) => id), ['kitsu-11469'])
+})
+
+
+test('discovery validates category linkage independently from the larger series relationship index', async (t) => {
+  const filler = Array.from({ length: 600 }, (_, position) => seriesLink('rel-' + position, 'sequel', '20'))
+  const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [
+      seriesAnime('11', {}, [], ['verified']),
+      seriesAnime('12', {}, [], ['unavailable']),
+      seriesAnime('13', {}),
+    ],
+    included: [...filler, category('verified', 'school-life', 'School Life')],
+  }))
+  const broad = await discoverAnime()
+  assert.deepEqual(broad.items.map(({ id }) => id), ['kitsu-11', 'kitsu-13'])
+  const themed = await discoverAnime(1, { filters: { genre: 'school-life' } })
+  assert.deepEqual(themed.items.map(({ id }) => id), ['kitsu-11'])
+  assert.equal(mock.mock.callCount(), 2)
 })

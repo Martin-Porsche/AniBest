@@ -285,3 +285,78 @@ test('tries a parked lane once when the only healthy lane fails outright', async
   assert.deepEqual(ids(result), ['recent1'])
   assert.equal(result.hasMore, true)
 })
+
+test('deduplicates public series sidecars and fills missing information without adding candidates', async () => {
+  const result = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) {
+    if (filters.sort === 'popular') {
+      return {
+        ...page(['p1', 'p2'], false),
+        related: [undefined, { id: '' }, { id: 'kitsu-1', title: 'First', poster: null, prerequisites: [], titleAliases: ['Name'] }],
+        seriesMetadata: [{ id: 'kitsu-3', title: 'Third', startDate: null, prerequisites: ['kitsu-2'], seriesDataIncomplete: true }],
+      }
+    }
+    return {
+      ...page(['r1'], false),
+      related: [{ id: 'kitsu-1', title: 'Different title', poster: 'public-card.jpg', titleAliases: ['Name', 'Alt'] }, { id: 'kitsu-2', title: 'Second' }],
+      seriesMetadata: [
+        { id: 'kitsu-3', startDate: '2021-01-01', prerequisites: ['kitsu-2', 'kitsu-1'], seriesDataIncomplete: false },
+        { id: 'kitsu-4', seasonHint: 2 },
+      ],
+    }
+  } })
+  assert.deepEqual(ids(result), ['p1', 'p2', 'r1'])
+  assert.deepEqual([...result.state.seen], ['p1', 'p2', 'r1'])
+  assert.deepEqual(result.related, [
+    { id: 'kitsu-1', title: 'First', poster: 'public-card.jpg', prerequisites: [], titleAliases: ['Name', 'Alt'] },
+    { id: 'kitsu-2', title: 'Second' },
+  ])
+  assert.deepEqual(result.seriesMetadata, [
+    { id: 'kitsu-3', title: 'Third', startDate: '2021-01-01', prerequisites: ['kitsu-2', 'kitsu-1'], seriesDataIncomplete: false },
+    { id: 'kitsu-4', seasonHint: 2 },
+  ])
+})
+
+test('partial pages propagate only successful sidecars and do not mark related IDs as seen', async () => {
+  const first = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) {
+    if (filters.sort === 'recent') throw Error('supplement offline')
+    return { ...page(['popular1']), related: [{ id: 'kitsu-42' }], seriesMetadata: [{ id: 'kitsu-43' }] }
+  } })
+  assert.deepEqual(first.related, [{ id: 'kitsu-42' }])
+  assert.deepEqual(first.seriesMetadata, [{ id: 'kitsu-43' }])
+  assert.equal(first.state.seen.has('kitsu-42'), false)
+  const next = await loadRecommendationPool(first.state, { fetchPage(cursor, { filters }) {
+    if (filters.sort === 'popular') {
+      assert.equal(cursor, 2)
+      return { ...page(['kitsu-42'], false), related: null }
+    }
+    assert.equal(cursor, 1)
+    return { ...page(['recent1'], false), seriesMetadata: [{ id: 'kitsu-44' }] }
+  } })
+  assert.deepEqual(ids(next), ['kitsu-42', 'recent1'])
+  assert.deepEqual(next.related, [])
+  assert.deepEqual(next.seriesMetadata, [{ id: 'kitsu-44' }])
+  const exhausted = await loadRecommendationPool(next.state, { fetchPage() { assert.fail('an exhausted deck called the catalog') } })
+  assert.deepEqual(exhausted.related, [])
+  assert.deepEqual(exhausted.seriesMetadata, [])
+})
+
+test('complete series evidence discards a provisional requirement in either lane but keeps aliases', async () => {
+  const partial = { id: 'kitsu-7', prerequisites: ['kitsu-99'], seriesDataIncomplete: true, titleAliases: ['Partial alias'] }
+  const exact = { id: 'kitsu-7', prerequisites: ['kitsu-6'], seriesDataIncomplete: false, titleAliases: ['Verified alias'] }
+  for (const [popular, recent] of [[partial, exact], [exact, partial]]) {
+    const result = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) {
+      return { ...page([], false), seriesMetadata: [filters.sort === 'popular' ? popular : recent] }
+    } })
+    assert.deepEqual(result.seriesMetadata[0].prerequisites, ['kitsu-6'])
+    assert.equal(result.seriesMetadata[0].seriesDataIncomplete, false)
+    assert.deepEqual(new Set(result.seriesMetadata[0].titleAliases), new Set(['Partial alias', 'Verified alias']))
+  }
+
+  for (const seriesDataIncomplete of [true, false]) {
+    const result = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) {
+      return { ...page([], false), seriesMetadata: [{ ...(filters.sort === 'popular' ? partial : exact), seriesDataIncomplete }] }
+    } })
+    assert.deepEqual(result.seriesMetadata[0].prerequisites, ['kitsu-99', 'kitsu-6'])
+    assert.equal(result.seriesMetadata[0].seriesDataIncomplete, seriesDataIncomplete)
+  }
+})

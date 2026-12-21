@@ -73,6 +73,44 @@ function mixCandidates(pages, seen) {
   }
 }
 
+const missing = (value) => value == null || value === ''
+const sidecarTextFields = ['title', 'genre', 'description', 'poster', 'sourceUrl', 'accent', 'ageRating', 'subtype', 'startDate', 'episodes', 'seasonHint']
+const strings = (values) => Array.isArray(values) ? values.filter((value) => typeof value === 'string' && value.trim()) : []
+
+function addSidecar(target, entries) {
+  if (!Array.isArray(entries)) return
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.id !== 'string' || !entry.id.trim()) continue
+    const prior = target.get(entry.id)
+    if (!prior) {
+      target.set(entry.id, entry)
+      continue
+    }
+    const merged = { ...entry, ...prior }
+    for (const field of sidecarTextFields) {
+      if (missing(prior[field]) && !missing(entry[field])) merged[field] = entry[field]
+    }
+    if (Array.isArray(prior.titleAliases) || Array.isArray(entry.titleAliases)) {
+      merged.titleAliases = [...new Set([...strings(prior.titleAliases), ...strings(entry.titleAliases)])]
+    }
+    const priorComplete = prior.seriesDataIncomplete === false
+    const entryComplete = entry.seriesDataIncomplete === false
+    if (priorComplete !== entryComplete || Array.isArray(prior.prerequisites) || Array.isArray(entry.prerequisites)) {
+      // A partial response may contain a provisional relation, not an additional requirement.
+      const prerequisites = priorComplete !== entryComplete
+        ? strings((priorComplete ? prior : entry).prerequisites)
+        : [...strings(prior.prerequisites), ...strings(entry.prerequisites)]
+      merged.prerequisites = [...new Set(prerequisites)]
+    }
+    if (prior.seriesDataIncomplete === false || entry.seriesDataIncomplete === false) {
+      merged.seriesDataIncomplete = false
+    } else if (prior.seriesDataIncomplete === true || entry.seriesDataIncomplete === true) {
+      merged.seriesDataIncomplete = true
+    }
+    target.set(entry.id, merged)
+  }
+}
+
 export async function loadRecommendationPool(state, { signal, filters, fetchPage = discoverAnime } = {}) {
   if (signal?.aborted) throw abortReason(signal)
   // Only public catalog filters leave this module, never library or recommendation signals.
@@ -89,7 +127,7 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
   }
 
   const remaining = sorts.filter((sort) => state.feeds[sort].hasMore)
-  if (!remaining.length) return { items: [], state, hasMore: false }
+  if (!remaining.length) return { items: [], related: [], seriesMetadata: [], state, hasMore: false }
   const healthy = remaining.filter((sort) => state.feeds[sort].failures < maxFeedFailures)
   // Let a parked lane resume on its original page once no healthier lane has results left.
   let requested = healthy.length ? healthy : remaining
@@ -111,11 +149,15 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
 
   const feeds = { ...state.feeds }
   const lists = {}
+  const related = new Map()
+  const seriesMetadata = new Map()
   pages.forEach((result, index) => {
     const sort = requested[index]
     const before = feeds[sort]
     if (result.status === 'fulfilled') {
       lists[sort] = result.value.items
+      addSidecar(related, result.value.related)
+      addSidecar(seriesMetadata, result.value.seriesMetadata)
       feeds[sort] = { page: before.page + 1, hasMore: Boolean(result.value.hasMore), failures: 0 }
     } else {
       // Keep the failed cursor; two partial failures park it behind a healthier lane.
@@ -125,5 +167,8 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
 
   const seen = new Set(state.seen)
   const items = mixCandidates(lists, seen)
-  return { items, state: { genre, age, seen, feeds }, hasMore: sorts.some((sort) => feeds[sort].hasMore) }
+  return {
+    items, related: [...related.values()], seriesMetadata: [...seriesMetadata.values()],
+    state: { genre, age, seen, feeds }, hasMore: sorts.some((sort) => feeds[sort].hasMore),
+  }
 }

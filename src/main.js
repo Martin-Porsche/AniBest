@@ -12,6 +12,7 @@ import { renderProfile } from './profile-view.js'
 import { PROFILE_BIO_LIMIT, normalizePrivateBio, normalizePrivateAvatar, prepareProfileAvatar } from './profile-data.js'
 import { recommendationDeck } from './recommendations.js'
 import { loadRecommendationPool } from './discovery-pool.js'
+import { filterSeriesOrder } from './series-order.js'
 import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
 
 const app = document.querySelector('#app')
@@ -62,6 +63,7 @@ const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 
 const newDiscoverySeed = () => (Math.random() * 0x100000000) >>> 0
 const discovery = {
   seed: newDiscoverySeed(), pool: undefined,
+  related: new Map(), seriesMetadata: new Map(),
   status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
   filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '', genreScroll: 0,
 }
@@ -92,6 +94,24 @@ function rememberAnime(items) {
     } catch { return [] }
   })
 }
+function mergeSeriesRecord(previous, next) {
+  if (!previous) return next
+  const previousComplete = previous.seriesDataIncomplete === false
+  const nextComplete = next.seriesDataIncomplete === false
+  const prerequisites = previousComplete !== nextComplete
+    ? (previousComplete ? previous.prerequisites : next.prerequisites)
+    : [...new Set([...(previous.prerequisites ?? []), ...(next.prerequisites ?? [])])]
+  const strongest = previousComplete && !nextComplete ? previous : next
+  return { ...strongest, prerequisites: prerequisites ?? [],
+    titleAliases: [...new Set([...(previous.titleAliases ?? []), ...(next.titleAliases ?? [])])] }
+}
+function rememberDiscoverySeries(items) {
+  const metadataById = new Map(items.map(item => [item.id, item]))
+  return rememberAnime(items).map(anime => {
+    const source = metadataById.get(anime.id)
+    return { ...source, ...anime }
+  })
+}
 function savedAnime(id, snapshot) {
   if (snapshot?.id === id) return snapshot
   const persisted = entries.find((entry) => entry.anime_id === id)?.anime
@@ -120,7 +140,7 @@ function cover(anime) {
 const recommendationLookup = (id) => catalogCache.get(id) || demoById.get(id)
 const recommendDiscovery = () => discovery.filters.sort === 'recommended'
 function currentDiscoveryDeck() {
-  const eligible = filterDiscovery(discovery.items, entries, skipped.keys())
+  const eligible = filterSeriesOrder(discovery.items, entries, skipped.keys(), [...discovery.related.values()], [...discovery.seriesMetadata.values()])
   const useDemo = discovery.status === 'error' && !hasCatalogFilters(discovery.filters, defaultDiscoveryFilters) && !eligible.length
   const candidates = useDemo ? filterDiscovery(catalog, entries, skipped.keys()) : eligible
   const recommendation = recommendDiscovery()
@@ -192,7 +212,14 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
     const result = recommended ? await loadRecommendationPool(discovery.pool, options) : await discoverAnime(page, options)
     if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
     const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
-    for (const anime of rememberAnime(result.items)) combined.set(anime.id, anime)
+    for (const anime of rememberDiscoverySeries(result.items)) combined.set(anime.id, mergeSeriesRecord(combined.get(anime.id), anime))
+    for (const anime of rememberDiscoverySeries(result.related ?? [])) {
+      discovery.related.set(anime.id, mergeSeriesRecord(discovery.related.get(anime.id), anime))
+    }
+    for (const meta of result.seriesMetadata ?? []) {
+      if (typeof meta?.id !== 'string' || !/^kitsu-[1-9][0-9]{0,15}$/.test(meta.id)) continue
+      discovery.seriesMetadata.set(meta.id, mergeSeriesRecord(discovery.seriesMetadata.get(meta.id), meta))
+    }
     discovery.items = [...combined.values()]
     if (recommended) discovery.pool = result.state
     discovery.page = page
@@ -215,6 +242,8 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
 }
 function resetDiscoveryDeck() {
   discovery.items = []
+  discovery.related.clear()
+  discovery.seriesMetadata.clear()
   discovery.pool = undefined
   discovery.page = 0
   discovery.hasMore = true

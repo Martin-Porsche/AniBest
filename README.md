@@ -58,3 +58,7 @@ Po přihlášení otevři **Účet** (**Account**). V okně **Můj účet** upra
 Profilovka může být ve formátu JPG, PNG nebo WebP. Aplikace před uložením fotku ořízne a zmenší; původní soubor ani jeho metadata se neposílají. Bio a fotku vidíš jen ty a profil nemá veřejný odkaz.
 
 Před nasazením aplikuj `supabase/migrations/202612210004_private_profile.sql`. Lokální demo nepotřebuje ani nezobrazuje soukromý profil.
+
+## Pořadí sérií v Discoveru
+
+Když katalog označí titul jako pokračování, Discover nabídne nejdřív chybějící starší řadu, pokud jde podle katalogu ověřit a odpovídá filtrům. Přeskočení ji nepočítá jako přidanou. Už uloženou řadu neopakuje; po jejím přidání může nabídnout pokračování. Přímé hledání v knihovně se nemění.

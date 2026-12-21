@@ -70,10 +70,13 @@ function pause(duration, signal) {
   })
 }
 
-async function fetchPage(url, signal) {
+async function fetchPage(url, signal, single = false) {
   ensureActive(signal)
   const controller = new AbortController()
-  const cancel = () => controller.abort(abortError(signal))
+  const cancel = () => {
+    clearTimeout(timer)
+    controller.abort(abortError(signal))
+  }
   const timeoutError = new CatalogError('Kitsu se neozvalo včas. Zkus to znovu.')
   const timer = setTimeout(() => controller.abort(timeoutError), TIMEOUT_MS)
   signal?.addEventListener('abort', cancel, { once: true })
@@ -107,7 +110,7 @@ async function fetchPage(url, signal) {
       throw new CatalogError('Kitsu vrátilo nečitelný katalog. Zkus to znovu.')
     }
     ensureActive(signal)
-    if (!payload || !Array.isArray(payload.data)) {
+    if (!payload || (single ? payload.data?.type !== 'anime' : !Array.isArray(payload.data))) {
       throw new CatalogError('Kitsu vrátilo neúplný katalog. Zkus to znovu.')
     }
     return payload
@@ -138,16 +141,21 @@ function providerFilters({ age, genre, sort }) {
   return params
 }
 
-async function fetchCatalog(params, signal) {
-  const url = new URL(ENDPOINT)
+function catalogUrl(params, discover = false, id = null) {
+  const url = new URL(id === null ? ENDPOINT : ENDPOINT + '/' + id)
   url.search = new URLSearchParams({
-    'filter[ageRating]': 'G,PG,R',
-    'page[limit]': String(PAGE_SIZE),
-    'fields[anime]': 'ageRating,nsfw,canonicalTitle,titles,slug,posterImage,episodeCount,synopsis,subtype,categories' + (params['filter[status]'] ? ',status' : ''),
+    ...(id === null ? { 'filter[ageRating]': 'G,PG,R', 'page[limit]': String(PAGE_SIZE) } : {}),
+    'fields[anime]': 'ageRating,nsfw,canonicalTitle,titles,slug,posterImage,episodeCount,synopsis,subtype,categories' + (params['filter[status]'] || discover ? ',status' : '') + (discover ? ',startDate,mediaRelationships' : ''),
     'fields[categories]': 'title,slug',
-    include: 'categories',
+    include: discover ? 'categories,mediaRelationships.destination' : 'categories',
+    ...(discover ? { 'fields[mediaRelationships]': 'role,destination' } : {}),
     ...params,
   })
+  return url
+}
+
+async function fetchCatalog(params, signal, discover = false) {
+  const url = catalogUrl(params, discover)
   try {
     return await fetchPage(url, signal)
   } catch (error) {
@@ -180,26 +188,278 @@ function posterUrl(value) {
   }
 }
 
-function mapAnime(payload, filters) {
-  const categorySource = Array.isArray(payload.included) ? payload.included : []
-  const categories = new Map(categorySource.slice(0, PAGE_SIZE * 50)
-    .filter((entry) => entry?.type === 'categories')
-    .map(({ id, attributes }) => [id, attributes]))
+const SERIES_SUBTYPES = new Set(['TV', 'ONA'])
+const NON_SERIES_RELATIONS = new Set(['summary', 'recap', 'side_story', 'spin_off', 'parent_story', 'adaptation', 'alternative_version'])
+const MAX_INCLUDED = PAGE_SIZE * 50
+const MAX_SERIES_LINKS = 40
+const SEASON_ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
+const SEASON_WORD = /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+season\b/iu
+const SEASON_NUMBER = /\b(?:season|part|cour)\s*[:#-]?\s*([1-9]\d?)\b|\b([1-9]\d?)(?:st|nd|rd|th)\s+season\b|第\s*([1-9]\d?)\s*期/iu
+
+function validAnimeId(id) {
+  return typeof id === 'string' && /^[1-9]\d{0,15}$/.test(id)
+}
+
+function boundedIncluded(payload) {
+  return Array.isArray(payload.included) ? payload.included.slice(0, MAX_INCLUDED) : []
+}
+
+function boundedDiscoveryIncluded(payload) {
+  const included = []
+  let categories = 0
+  let media = 0
+  if (!Array.isArray(payload.included)) return included
+  for (const resource of payload.included) {
+    if (resource?.type === 'categories' && categories < MAX_INCLUDED) {
+      included.push(resource)
+      categories++
+    } else if ((resource?.type === 'anime' || resource?.type === 'mediaRelationships') && media < MAX_INCLUDED) {
+      included.push(resource)
+      media++
+    }
+    if (categories === MAX_INCLUDED && media === MAX_INCLUDED) break
+  }
+  return included
+}
+
+function categoryIndex(included) {
+  return new Map(included.filter((entry) => entry?.type === 'categories').map(({ id, attributes }) => [id, attributes]))
+}
+
+function catalogTitle(attributes) {
+  return [attributes.canonicalTitle, attributes.titles?.en_jp, attributes.titles?.en, attributes.titles?.ja_jp]
+    .map((value) => compactText(value, 160)).find(Boolean)
+}
+
+function seriesBase(resource) {
+  const a = resource?.attributes
+  const title = a ? catalogTitle(a) : null
+  const titleAliases = a ? [...new Set([a.titles?.en, a.titles?.en_us, a.titles?.en_jp, a.titles?.ja_jp]
+    .map((value) => compactText(value, 160)).filter((alias) => alias && alias !== title))] : []
+  const hints = [title, ...titleAliases].flatMap((alias) => {
+    if (!alias) return []
+    const numeric = alias.match(SEASON_NUMBER)
+    if (numeric) return [Number(numeric[1] || numeric[2] || numeric[3])]
+    const ordinal = alias.match(SEASON_WORD)?.[1]?.toLowerCase()
+    return ordinal ? [SEASON_ORDINALS.indexOf(ordinal) + 1] : []
+  })
+  const startDate = typeof a?.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.startDate) ? a.startDate : null
+  const subtype = typeof a?.subtype === 'string' && /^[a-z]{2,12}$/i.test(a.subtype) ? a.subtype : null
+  return { title: title || null, titleAliases, seasonHint: hints.length ? Math.max(...hints) : null, startDate, subtype }
+}
+
+function seriesMetadata(resource, index, seenParentIds) {
+  const base = seriesBase(resource)
+  const links = resource?.relationships?.mediaRelationships?.data
+  let seriesDataIncomplete = !Array.isArray(links) || links.length > MAX_SERIES_LINKS
+  const edges = Array.isArray(links) ? links.slice(0, MAX_SERIES_LINKS).flatMap((link) => {
+    const relation = link?.type === 'mediaRelationships' && index.relationships.get(link.id)
+    if (!relation || typeof relation.attributes?.role !== 'string') {
+      seriesDataIncomplete = true
+      return []
+    }
+    const target = relation.relationships?.destination?.data
+    if (relation.attributes.role === 'prequel' && (!target || !validAnimeId(target.id))) seriesDataIncomplete = true
+    return target?.type === 'anime' && validAnimeId(target.id) ? [{ role: relation.attributes.role, id: target.id }] : []
+  }) : []
+  const nonSeries = new Set(edges.filter(({ role }) => NON_SERIES_RELATIONS.has(role)).map(({ id }) => id))
+  const candidates = new Map()
+  for (const { role, id } of edges) {
+    if (role !== 'prequel' || id === resource.id || nonSeries.has(id) || candidates.has(id)) continue
+    const parent = index.anime.get(id)
+    if (!parent?.attributes || !parent.attributes.subtype) {
+      seenParentIds.add(id)
+      seriesDataIncomplete = true
+      continue
+    }
+    if (!SERIES_SUBTYPES.has(parent.attributes.subtype)) continue
+    const candidate = seriesBase(parent)
+    if ([candidate.title, ...candidate.titleAliases].some((title) => /\b(?:recap|summary|compilation)\b/iu.test(title || ''))) continue
+    if (candidate.startDate && base.startDate && candidate.startDate > base.startDate) {
+      seriesDataIncomplete = true
+      continue
+    }
+    seenParentIds.add(id)
+    candidates.set(id, candidate)
+  }
+  // Prefer a clear numbered prior season; otherwise retain the observed main-series edges.
+  const available = [...candidates]
+  const numberedPrior = base.seasonHint > 1 ? available.filter(([, candidate]) =>
+    candidate.seasonHint === base.seasonHint - 1) : []
+  return {
+    id: 'kitsu-' + resource.id,
+    ...base,
+    prerequisites: (numberedPrior.length ? numberedPrior : available).map(([id]) => 'kitsu-' + id),
+    seriesDataIncomplete,
+  }
+}
+
+function seriesIndex(data, included) {
+  const anime = new Map()
+  for (const entry of [...included, ...data]) {
+    if (entry?.type === 'anime' && validAnimeId(entry.id)) anime.set(entry.id, entry)
+  }
+  const relationships = new Map(included.filter((entry) => entry?.type === 'mediaRelationships').map((entry) => [entry.id, entry]))
+  return { anime, relationships }
+}
+
+function rowWithSeries(item, meta) {
+  const { title: _title, id: _id, ...series } = meta
+  return { ...item, ...series }
+}
+
+function relatedSeries(id, index, filters, categories, complete = false) {
+  const resource = index.anime.get(id)
+  const links = resource?.relationships?.categories?.data
+  const restricted = Array.isArray(links) && links.some((link) => EXCLUDED_CATEGORIES.has(categories.get(link?.id)?.slug))
+  const allowed = resource && publicAnime(resource.attributes) && !restricted
+  const canFollow = allowed && SERIES_SUBTYPES.has(resource.attributes.subtype)
+  const next = new Set()
+  const metadata = seriesMetadata(allowed ? resource : { id }, index, next)
+  let item = null
+  if (canFollow && !metadata.seriesDataIncomplete) {
+    const [candidate] = mapAnime([resource], filters, categories, true)
+    if (candidate) item = rowWithSeries(candidate, metadata)
+  }
+  return { metadata, item, next, canFollow, canHydrate: !complete && (!resource?.attributes || canFollow) }
+}
+
+const RELATED_PAGE_LIMIT = 2
+const RELATED_PAGE_BUDGET_MS = 1350
+
+async function hydrateRelated(initial, filters, signal, add, register) {
+  if (initial.length === 0) return
+  ensureActive(signal)
+  const controller = new AbortController()
+  let stop
+  const deadline = new Promise((resolve) => { stop = resolve })
+  const cancel = () => {
+    controller.abort()
+    stop()
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(cancel, RELATED_PAGE_BUDGET_MS)
+  const attempted = new Set()
+  const queue = new Map(initial.map((metadata) => [metadata.id, metadata]))
+  try {
+    while (queue.size > 0 && attempted.size < RELATED_PAGE_LIMIT && !controller.signal.aborted) {
+      const current = [...queue.values()].sort((a, b) =>
+        Number(a.seasonHint > 1) - Number(b.seasonHint > 1) || Number(!a.subtype) - Number(!b.subtype))
+        .slice(0, RELATED_PAGE_LIMIT - attempted.size)
+      await Promise.race([
+        Promise.all(current.map(async ({ id }) => {
+          queue.delete(id)
+          attempted.add(id)
+          const bareId = id.slice(6)
+          try {
+            const payload = await fetchPage(catalogUrl({}, true, bareId), controller.signal, true)
+            if (controller.signal.aborted || payload.data.id !== bareId) return
+            const included = boundedDiscoveryIncluded(payload)
+            const index = seriesIndex([payload.data], included)
+            const categories = categoryIndex(included)
+            register(bareId, index, categories)
+            const hydrated = relatedSeries(bareId, index, filters, categories, true)
+            add(hydrated)
+            if (!hydrated.canFollow) return
+            for (const previous of hydrated.next) {
+              const earlier = relatedSeries(previous, index, filters, categories)
+              const key = earlier.metadata.id
+              if (attempted.has(key) || !add(earlier, true)) continue
+              if (earlier.canHydrate && !earlier.item) queue.set(key, earlier.metadata)
+            }
+          } catch {
+            // The optional look-up must not fail the already-available Discovery page.
+          }
+        })),
+        deadline,
+      ])
+    }
+    ensureActive(signal)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+async function mapDiscovery(payload, filters, signal) {
+  const data = payload.data.slice(0, PAGE_SIZE)
+  const included = boundedDiscoveryIncluded(payload)
+  const categories = categoryIndex(included)
+  const source = mapAnime(data, filters, categories, true)
+  const index = seriesIndex(data, included)
+  const seenParentIds = new Set()
+  const trackedParents = new Set()
+  const initialIds = new Set(source.map(({ id }) => id))
+  const categoriesByAnime = new Map()
+  for (const { id } of source) seriesMetadata(index.anime.get(id.slice(6)), index, seenParentIds)
+  const add = ({ metadata: meta }, onlyMissing = false) => {
+    if (initialIds.has(meta.id) || (onlyMissing && trackedParents.has(meta.id))) return false
+    trackedParents.add(meta.id)
+    return true
+  }
+  const register = (id, lookup, lookupCategories) => {
+    if (initialIds.has('kitsu-' + id)) return
+    for (const [relatedId, resource] of lookup.anime) {
+      if (relatedId === id || !index.anime.has(relatedId)) {
+        index.anime.set(relatedId, resource)
+        categoriesByAnime.set(relatedId, lookupCategories)
+      }
+    }
+    for (const [edgeId, relation] of lookup.relationships) {
+      if (!index.relationships.has(edgeId)) index.relationships.set(edgeId, relation)
+    }
+  }
+  const pending = []
+  for (const id of [...seenParentIds].slice(0, PAGE_SIZE)) {
+    const key = 'kitsu-' + id
+    if (initialIds.has(key)) continue
+    const entry = relatedSeries(id, index, filters, categories, data.some((resource) => resource.id === id))
+    add(entry)
+    if (entry.canHydrate && !entry.item) pending.push(entry.metadata)
+  }
+  await hydrateRelated(pending, filters, signal, add, register)
+
+  // A prequel linkage may initially omit its target entirely. Re-evaluate the exact typed edge
+  // once the bounded public lookup has confirmed what that target actually is.
+  const seriesMetadataRows = []
+  const items = source.map((item) => {
+    const metadata = seriesMetadata(index.anime.get(item.id.slice(6)), index, new Set())
+    seriesMetadataRows.push(metadata)
+    return rowWithSeries(item, metadata)
+  })
+  const related = []
+  for (const key of trackedParents) {
+    const id = key.slice(6)
+    const entry = relatedSeries(id, index, filters, categoriesByAnime.get(id) ?? categories, true)
+    seriesMetadataRows.push(entry.metadata)
+    if (entry.item) related.push(entry.item)
+  }
+  return { items, related, seriesMetadata: seriesMetadataRows }
+}
+
+function publicAnime(attributes) {
+  return ALLOWED_AGE_RATINGS.has(attributes?.ageRating) && attributes?.nsfw === false
+}
+
+function mapAnime(resources, filters, categories, completeCategories = false) {
   const items = new Map()
   const required = selectedCategories(filters.genre)
-  for (const resource of payload.data.slice(0, PAGE_SIZE)) {
+  for (const resource of resources.slice(0, PAGE_SIZE)) {
     const id = resource?.id
     const a = resource?.attributes
-    if (resource?.type !== 'anime' || typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || !a) continue
-    if (!ALLOWED_AGE_RATINGS.has(a.ageRating) || a.nsfw !== false) continue
+    if (resource?.type !== 'anime' || !validAnimeId(id)) continue
+    if (!publicAnime(a)) continue
     if (filters.age !== 'all' && a.ageRating !== filters.age) continue
     if (filters.sort === 'recent' && !RELEASED_STATUSES.has(a.status)) continue
     const related = resource.relationships?.categories?.data
+    if (completeCategories && (!Array.isArray(related) || Array.from(related).some((category) => {
+      const slug = categories.get(category?.id)?.slug
+      return category?.type !== 'categories' || typeof slug !== 'string' || !slug
+    }))) continue
     const tags = Array.isArray(related) ? related.map((category) => categories.get(category?.id)).filter(Boolean) : []
     if (tags.some(({ slug }) => EXCLUDED_CATEGORIES.has(slug))) continue
     if (!required.every((genre) => tags.some(({ slug }) => slug === genre))) continue
-    const title = [a.canonicalTitle, a.titles?.en_jp, a.titles?.en, a.titles?.ja_jp]
-      .map((value) => compactText(value, 160)).find(Boolean)
+    const title = catalogTitle(a)
     if (!title) continue
 
     const genre = (!THEME_CATEGORIES.has(filters.genre) && GENRES.get(filters.genre))
@@ -239,18 +499,18 @@ export async function searchAnime(query, { signal, filters } = {}) {
   if (Array.from(text).length < 2) return []
   const selection = selectedFilters(filters)
   const payload = await fetchCatalog({ ...providerFilters(selection), 'filter[text]': text, 'page[offset]': '0' }, signal)
-  return mapAnime(payload, selection)
+  return mapAnime(payload.data, selection, categoryIndex(boundedIncluded(payload)))
 }
 
 export async function discoverAnime(page = 1, { signal, filters } = {}) {
   ensureActive(signal)
-  if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) return { items: [], hasMore: false }
+  if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) return { items: [], related: [], seriesMetadata: [], hasMore: false }
   const offset = (page - 1) * PAGE_SIZE
   const selection = selectedFilters(filters, 'popular')
-  const payload = await fetchCatalog({ ...providerFilters(selection), 'page[offset]': String(offset) }, signal)
+  const payload = await fetchCatalog({ ...providerFilters(selection), 'page[offset]': String(offset) }, signal, true)
   const count = payload.meta?.count
   const hasMore = page < MAX_PAGE && payload.data.length > 0 && (
     Number.isSafeInteger(count) ? offset + payload.data.length < count : Boolean(payload.links?.next)
   )
-  return { items: mapAnime(payload, selection), hasMore }
+  return { ...await mapDiscovery(payload, selection, signal), hasMore }
 }

@@ -67,7 +67,7 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     return view(h('<div class="empty-state"><h2 tabindex="-1">$0</h2><p>$1</p>$2</div>',
       tr('V nabídce už další anime není', 'No more anime to discover'),
       skippedCount ? tr('Přeskočené tituly můžeš projít znovu.', 'You can revisit the titles you skipped.')
-        : tr('Všechny načtené tituly už máš v knihovně.', 'All the loaded titles are already in your library.'), repeat))
+        : tr('Pokračování se nabídne, až máš v knihovně předchozí řady.', 'Later seasons appear once their earlier seasons are in your library.'), repeat))
   }
   const tone = /^#[0-9a-f]{6}$/i.test(anime.accent || '') ? anime.accent : '#586f75'
   const metadata = [localizeGenre(anime.genre), episodeText(anime.episodes)].filter(Boolean).join(' · ')
