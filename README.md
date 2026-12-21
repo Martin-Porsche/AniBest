@@ -41,7 +41,7 @@ Ověření: `npm test` a `npm run build`.
 
 ## Jazyk aplikace
 
-V nabídce účtu lze přepnout **English / Čeština**. Výchozí je angličtina. Nepřihlášeným se volba uloží v aktuálním prohlížeči; přihlášeným do jejich profilu Supabase pod `anibest_locale`. Nejde o oprávnění a změna nemění knihovnu ani přihlášení. Názvy tematických tlačítek zůstávají anglické v obou jazycích. Zdrojová data katalogu a uživatelské poznámky se automaticky nepřekládají.
+V dialogu **Můj účet** lze přepnout **English / Čeština**. Výchozí je angličtina. Nepřihlášeným se volba uloží v aktuálním prohlížeči; přihlášeným do jejich profilu Supabase pod `anibest_locale`. Nejde o oprávnění a změna nemění knihovnu ani přihlášení. Názvy tematických tlačítek zůstávají anglické v obou jazycích. Zdrojová data katalogu a uživatelské poznámky se automaticky nepřekládají.
 
 ## Počítadlo epizod
 
@@ -51,6 +51,10 @@ Pro počítadlo v přihlášeném účtu aplikuj po migraci katalogu také `supa
 
 ## Soukromý profil
 
-Přihlášený uživatel může v **Account → My profile** upravit bio do 160 znaků nebo nahrát profilovku z JPG, PNG či WebP. Náhled se před uložením ořízne a zmenší; původní soubor ani jeho metadata se neposílají. Profil není veřejný a nepoužívá veřejné odkazy. Bio a fotka se uloží najednou k vlastnímu účtu.
+Po přihlášení otevři **Účet** (**Account**). V okně **Můj účet** upravíš bio do 160 znaků, nahraješ nebo odebereš profilovku a nastavíš jazyk aplikace. Profilové změny potvrď tlačítkem **Uložit profil**.
+
+**English:** Open **Account** to edit your bio and profile picture, change the app language, or sign out in the same **My account** popup. Select **Save profile** to apply your profile changes.
+
+Profilovka může být ve formátu JPG, PNG nebo WebP. Aplikace před uložením fotku ořízne a zmenší; původní soubor ani jeho metadata se neposílají. Bio a fotku vidíš jen ty a profil nemá veřejný odkaz.
 
 Před nasazením aplikuj `supabase/migrations/202612210004_private_profile.sql`. Lokální demo nepotřebuje ani nezobrazuje soukromý profil.

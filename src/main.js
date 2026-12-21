@@ -243,7 +243,7 @@ function render() {
   }
   retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog><dialog class="dialog profile-dialog" id="private-profile" aria-labelledby="private-profile-title" aria-describedby="private-profile-description"></dialog>',
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1"><p id="feedback" class="status-message" role="status" aria-atomic="true"></p>$2</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', tr(...label))).join(''),
     session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
     view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'))
@@ -561,25 +561,41 @@ function renderEntryFields() {
 }
 function account({ email = '', focus = '' } = {}) {
   const dialog = document.querySelector('#account')
-  const content = session?.user
-    ? h('<p>$0 <strong>$1</strong></p><p>$2</p><button type="button" class="button button-primary" data-action="profile-open">$4</button><button type="button" class="button button-secondary" data-action="sign-out">$3</button>',
-      tr('Přihlášený účet:', 'Signed in as:'), safe(session.user.email),
-      tr('Záznamy tohoto účtu se ukládají do databáze. Místní demo je oddělené.', 'Your library is saved to this account. The local demo stays separate.'),
-      tr('Odhlásit se', 'Sign out'), tr('Můj profil', 'My profile'))
-    : sync.configured
-      ? h('<form id="login-form" class="form-stack"><p>$0</p><label class="field">$1<input type="email" name="email" autocomplete="email" required value="$2"></label><button class="button button-primary" type="submit">$3</button></form>',
-        tr('Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.', 'Use the same email on mobile and desktop. Demo entries don’t transfer to your account.'),
-        tr('E-mail', 'Email'), safe(email), tr('Poslat přihlašovací odkaz', 'Send sign-in link'))
-      : h('<p>$0</p>', tr('Teď zkoušíš místní demo. Záznamy zůstávají jen v tomhle prohlížeči.', 'You’re in the local demo. Your entries stay in this browser.'))
+  if (dialog.open) return
+  discardPrivateProfile()
+  if (session?.user?.id) {
+    privateProfile = { dialog, userId: session.user.id, controller: new AbortController(), mode: 'loading',
+      bio: '', avatar: null, baseline: null, busy: false, processing: false, fileVersion: 0 }
+  }
+  drawAccount(dialog, email)
+  dialog.showModal()
+  ;(focus ? dialog.querySelector(focus) : dialog.querySelector('#account-title'))?.focus({ preventScroll: true })
+  if (privateProfile) void loadProfileEditor(privateProfile)
+}
+function drawAccount(dialog, email = '') {
+  const signedIn = Boolean(session?.user?.id)
+  dialog.classList.toggle('account-settings', signedIn)
+  const login = signedIn ? '' : sync.configured
+    ? h('<form id="login-form" class="form-stack"><p>$0</p><label class="field">$1<input type="email" name="email" autocomplete="email" required value="$2"></label><button class="button button-primary" type="submit">$3</button></form>',
+      tr('Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.', 'Use the same email on mobile and desktop. Demo entries don\'t transfer to your account.'),
+      tr('E-mail', 'Email'), safe(email), tr('Poslat přihlašovací odkaz', 'Send sign-in link'))
+    : h('<p>$0</p>', tr('Teď zkoušíš místní demo. Záznamy zůstávají jen v tomhle prohlížeči.', 'You\'re in the local demo. Your entries stay in this browser.'))
   const selected = localeSave?.locale ?? currentLocale
   const language = h('<label class="field" for="account-language">$0<select id="account-language" aria-describedby="account-language-help"$1><option value="en" lang="en"$2>English</option><option value="cs" lang="cs"$3>Čeština</option></select></label><p class="editor-meta" id="account-language-help">$4</p>',
     tr('Jazyk aplikace', 'App language'), localeSave ? ' aria-disabled="true" aria-busy="true"' : '',
     selected === 'en' ? ' selected' : '', selected === 'cs' ? ' selected' : '',
-    session?.user ? tr('Jazyk se ukládá k účtu.', 'Saved to your account.') : tr('Jazyk se ukládá v tomto prohlížeči.', 'Saved in this browser.'))
-  dialog.innerHTML = h('<button type="button" class="button button-ghost" data-action="close">$0</button><div class="account-box"><h2 id="account-title">$1</h2>$2$3<p role="status" data-account-message></p></div>',
-    tr('Zavřít', 'Close'), sync.configured ? tr('Účet AniBest', 'AniBest account') : tr('Místní demo', 'Local demo'), content, language)
-  dialog.showModal()
-  if (focus) dialog.querySelector(focus)?.focus()
+    signedIn ? tr('Jazyk se ukládá k účtu.', 'Saved to your account.') : tr('Jazyk se ukládá v tomto prohlížeči.', 'Saved in this browser.'))
+  const identity = signedIn ? h('<p class="account-settings-email">$0 <strong>$1</strong></p>',
+    tr('Přihlášený účet:', 'Signed in as:'), safe(session.user.email)) : ''
+  const profile = signedIn ? '<section id="private-profile" data-account-profile aria-labelledby="private-profile-title"></section>' : ''
+  const signOut = signedIn ? h('<button type="button" class="button button-secondary" data-action="sign-out">$0</button>', tr('Odhlásit se', 'Sign out')) : ''
+  const heading = signedIn ? tr('Můj účet', 'My account') : sync.configured ? tr('Účet AniBest', 'AniBest account') : tr('Místní demo', 'Local demo')
+  dialog.innerHTML = h('<header class="account-settings-header"><h2 id="account-title" tabindex="-1">$0</h2><button type="button" class="button button-ghost" data-action="close">$1</button>$2</header><div class="account-box">$3$4<section class="account-settings-options" aria-label="$7">$5<p role="status" aria-atomic="true" data-account-message></p>$6</section></div>',
+    heading, tr('Zavřít', 'Close'), identity, login, profile, language, signOut, tr('Nastavení účtu', 'Account settings'))
+  if (signedIn && privateProfile?.dialog === dialog) {
+    drawPrivateProfile(privateProfile)
+    refreshProfileControls(privateProfile)
+  }
 }
 
 function discardPrivateProfile() {
@@ -592,7 +608,8 @@ function livePrivateProfile(state) {
     state.dialog.open && state.dialog.isConnected
 }
 function drawPrivateProfile(state) {
-  state.dialog.innerHTML = renderProfile(state, safe, h)
+  const region = state.dialog.querySelector('[data-account-profile]')
+  if (region) region.innerHTML = renderProfile(state, safe, h)
 }
 function privateProfileStatus(state, message, error = false) {
   const status = state.dialog.querySelector('[data-profile-status]')
@@ -620,14 +637,18 @@ function refreshProfileControls(state) {
   if (count) count.textContent = new Intl.NumberFormat(currentLocale).format(size) + ' / ' + PROFILE_BIO_LIMIT
   const submit = form.querySelector('button[type="submit"]')
   if (submit) {
+    submit.textContent = state.busy ? tr('Ukládám…', 'Saving…') : tr('Uložit profil', 'Save profile')
     if (state.busy || state.processing || size > PROFILE_BIO_LIMIT) submit.setAttribute('aria-disabled', 'true')
     else submit.removeAttribute('aria-disabled')
   }
+  const file = form.querySelector('#profile-avatar-file')
+  if (file) file.disabled = state.busy
+  if (remove) remove.disabled = state.busy
   const bio = form.elements.namedItem('bio')
   bio.readOnly = state.busy
   if (size > PROFILE_BIO_LIMIT) bio.setAttribute('aria-invalid', 'true')
   else bio.removeAttribute('aria-invalid')
-  form.querySelectorAll('input, [data-action="profile-remove-avatar"], [data-action="close"]').forEach((el) => {
+  state.dialog.querySelectorAll('#profile-avatar-file, [data-action="profile-remove-avatar"], [data-action="close"], [data-action="sign-out"]').forEach((el) => {
     if (state.busy) el.setAttribute('aria-disabled', 'true')
     else el.removeAttribute('aria-disabled')
   })
@@ -638,39 +659,32 @@ function profileError(error, saving = false) {
     ? tr('Profil se nepodařilo uložit. Zkus to znovu.', "Couldn't save your profile. Try again.")
     : tr('Profil se nepodařilo načíst. Zkus to znovu.', "Couldn't load your profile. Try again.")
 }
-async function loadProfileEditor(state) {
+async function loadProfileEditor(state, retry = false) {
   if (!livePrivateProfile(state)) return
   state.mode = 'loading'
   drawPrivateProfile(state)
-  state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
+  if (retry) state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
   try {
     const saved = await sync.loadPrivateProfile(state.userId, { signal: state.controller.signal })
     if (!livePrivateProfile(state)) return
     state.bio = normalizePrivateBio(saved.bio)
     state.avatar = normalizePrivateAvatar(saved.avatar)
     state.baseline = { bio: state.bio, avatar: state.avatar }
+    const wasFocused = document.activeElement?.closest('[data-account-profile]')
     state.mode = 'ready'
     drawPrivateProfile(state)
     refreshProfileControls(state)
-    state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
+    if (retry && wasFocused) {
+      state.dialog.querySelector('#private-profile-title')?.focus({ preventScroll: true })
+    }
   } catch (error) {
     if (!livePrivateProfile(state)) return
+    const wasFocused = document.activeElement?.closest('[data-account-profile]')
     state.mode = 'error'
     drawPrivateProfile(state)
     privateProfileStatus(state, profileError(error), true)
-    state.dialog.querySelector('[data-action="profile-retry"]')?.focus({ preventScroll: true })
+    if (wasFocused) state.dialog.querySelector('[data-action="profile-retry"]')?.focus({ preventScroll: true })
   }
-}
-function openPrivateProfile() {
-  if (!session?.user?.id || privateProfile) return
-  const dialog = document.querySelector('#private-profile')
-  const state = { dialog, userId: session.user.id, controller: new AbortController(), mode: 'loading',
-    bio: '', avatar: null, baseline: null, busy: false, processing: false, fileVersion: 0 }
-  privateProfile = state
-  document.querySelector('#account[open]')?.close()
-  drawPrivateProfile(state)
-  dialog.showModal()
-  void loadProfileEditor(state)
 }
 async function selectProfileAvatar(input) {
   const state = privateProfile
@@ -726,7 +740,8 @@ async function persistPrivateProfile(form) {
     state.bio = normalizePrivateBio(saved.bio)
     state.avatar = normalizePrivateAvatar(saved.avatar)
     state.baseline = { bio: state.bio, avatar: state.avatar }
-    form.elements.namedItem('bio').value = state.bio
+    const activeBio = state.dialog.querySelector('#profile-bio')
+    if (activeBio) activeBio.value = state.bio
     privateProfileStatus(state, tr('Profil je uložený.', 'Profile saved.'))
   } catch (error) {
     if (livePrivateProfile(state)) privateProfileStatus(state, profileError(error, true), true)
@@ -750,13 +765,32 @@ function accountFocus(active) {
   if (active?.matches('input[name="email"]')) return 'input[name="email"]'
   if (active?.matches('#login-form button[type="submit"]')) return '#login-form button[type="submit"]'
   if (active?.dataset.action === 'sign-out') return '[data-action="sign-out"]'
-  if (active?.dataset.action === 'profile-open') return '[data-action="profile-open"]'
+  if (['account-title', 'private-profile-title', 'profile-bio', 'profile-avatar-file'].includes(active?.id)) return '#' + active.id
+  if (active?.dataset.action === 'profile-remove-avatar') return '[data-action="profile-remove-avatar"]'
+  if (active?.dataset.action === 'profile-retry') return '[data-action="profile-retry"]'
+  if (active?.matches('#private-profile-form button[type="submit"]')) return '#private-profile-form button[type="submit"]'
   return '[data-action="close"]'
 }
-function applyLocale(locale) {
+function applyLocale(locale, fromAccount = false) {
   if (locale === currentLocale) { deferredLocale = null; return }
   // An external profile refresh should not discard an unsaved editor form.
-  if (document.querySelector('#editor[open], #private-profile[open]')) { deferredLocale = locale; return }
+  if (document.querySelector('#editor[open]') || (livePrivateProfile(privateProfile) && !fromAccount)) { deferredLocale = locale; return }
+  if (livePrivateProfile(privateProfile)) {
+    const { dialog } = privateProfile
+    const active = document.activeElement
+    const focus = accountFocus(active)
+    const selection = active?.id === 'profile-bio' ? [active.selectionStart, active.selectionEnd] : null
+    const scroll = dialog.scrollTop
+    deferredLocale = null
+    setLocale(locale)
+    drawAccount(dialog)
+    const target = dialog.querySelector(focus)
+    target?.focus({ preventScroll: true })
+    if (selection && target?.id === 'profile-bio') target.setSelectionRange(...selection)
+    dialog.scrollTop = scroll
+    redrawAfterDialog = true
+    return
+  }
   deferredLocale = null
   const openAccount = document.querySelector('#account[open]')
   const email = openAccount?.querySelector('input[name="email"]')?.value ?? ''
@@ -799,7 +833,7 @@ async function changeLocale(select) {
     if (profile?.id !== userId || normalizeLocale(profile.user_metadata?.anibest_locale) !== locale) throw new Error('Unconfirmed account language')
     session = { ...session, user: profile }
     localeSave = null
-    applyLocale(locale)
+    applyLocale(locale, true)
     accountFeedback(tr('Jazyk účtu je uložený.', 'Account language saved.'))
   } catch {
     if (!active()) return
@@ -875,23 +909,24 @@ app.addEventListener('error', (event) => {
   if (event.target.matches?.('img.catalog-poster')) event.target.hidden = true
 }, true)
 app.addEventListener('cancel', (event) => {
-  if (event.target.id === 'private-profile' && privateProfile?.busy) event.preventDefault()
+  if (event.target.id === 'account' && privateProfile?.busy) event.preventDefault()
 }, true)
 app.addEventListener('close', (event) => {
   const id = event.target.id
-  if (id === 'private-profile' && event.target.open) return
-  if (id === 'private-profile' && privateProfile?.dialog === event.target && !event.target.open) {
+  if (id === 'account' && event.target.open) return
+  if (id === 'account' && privateProfile?.dialog === event.target) {
     discardPrivateProfile()
     event.target.replaceChildren()
   }
   if (id === 'editor') stopEditorSearch(event.target)
-  if (id === 'editor' || id === 'private-profile') {
+  if (id === 'editor' || id === 'account') {
     if (deferredLocale) {
       redrawAfterDialog = false
       applyLocale(deferredLocale)
+      if (id === 'account') document.querySelector('[data-action="account"]')?.focus({ preventScroll: true })
     }
   }
-  if (redrawAfterDialog && !document.querySelector('dialog[open]')) { redrawAfterDialog = false; rerender('.page-title') }
+  if (redrawAfterDialog && !document.querySelector('dialog[open]')) { redrawAfterDialog = false; rerender(id === 'account' ? '[data-action="account"]' : '.page-title') }
 }, true)
 app.addEventListener('input', (event) => {
   if (event.target.matches('#private-profile-form textarea[name="bio"]') && livePrivateProfile(privateProfile)) {
@@ -934,11 +969,10 @@ app.addEventListener('click', async (event) => {
   }
   if (action === 'close') {
     const dialog = btn.closest('dialog')
-    if (dialog?.id === 'private-profile' && privateProfile?.busy) return
+    if (dialog?.id === 'account' && privateProfile?.busy) return
     return dialog?.close()
   }
-  if (action === 'profile-open') return openPrivateProfile()
-  if (action === 'profile-retry' && privateProfile?.mode === 'error') return loadProfileEditor(privateProfile)
+  if (action === 'profile-retry' && privateProfile?.mode === 'error') return loadProfileEditor(privateProfile, true)
   if (action === 'profile-remove-avatar' && livePrivateProfile(privateProfile) && !privateProfile.busy) {
     ++privateProfile.fileVersion
     privateProfile.processing = false
@@ -1011,6 +1045,7 @@ app.addEventListener('click', async (event) => {
     if (await mutate(null,editId)) { rerender('.page-title'); show(tr('Anime je odebrané.', 'Anime removed.')) }
   }
   if (action === 'sign-out') {
+    if (privateProfile?.busy || localeSave) return
     btn.disabled = true
     try { await sync.signOut(); setSession(null) } catch {
       const box = document.querySelector('[data-account-message]')

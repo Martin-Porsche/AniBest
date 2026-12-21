@@ -1,24 +1,72 @@
-#private-profile {
-  inline-size: min(100% - 2 * var(--gutter), 32rem);
+#account.account-settings {
+  inline-size: min(100% - 2 * var(--gutter), 34rem);
+  padding: clamp(16px, 4vw, 24px);
+  overscroll-behavior: contain;
   scroll-padding-block: 16px;
 }
 
-#private-profile .profile-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 14px;
+#account .account-settings-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
 }
 
-#private-profile .profile-header > div { min-inline-size: 0; }
-#private-profile .profile-header h2 { font-size: clamp(1.38rem, 3.8vw, 1.8rem); }
-#private-profile .profile-header p { color: var(--muted); margin-block-start: 5px; }
+#account .account-settings-header h2 {
+  align-self: center;
+  font-size: clamp(1.38rem, 3.8vw, 1.8rem);
+}
+
+#account .account-settings-header [data-action="close"] {
+  min-block-size: 44px;
+  border-color: var(--control-line);
+}
+
+#account.account-settings .account-box {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#account .account-settings-email {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: .925rem;
+  overflow-wrap: anywhere;
+}
+
+#account .account-settings-email strong { color: var(--foreground); }
+#account :is(input[type="email"], select) { font-size: 1rem; }
+
+#account.account-settings .account-settings-options {
+  display: grid;
+  gap: 5px;
+  padding-block-start: 13px;
+  border-block-start: 1px solid var(--line);
+}
+
+#account .account-settings-options [data-action="sign-out"] {
+  justify-self: start;
+  margin-block-start: 5px;
+}
+
+#account #account-language-help { color: var(--muted); font-size: .875rem; }
+
+#private-profile {
+  min-inline-size: 0;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--line);
+}
+
+#private-profile .profile-header h3 { font-size: clamp(1.12rem, 3vw, 1.35rem); }
+#private-profile .profile-header p { color: var(--muted); margin-block-start: 4px; }
+#private-profile > .profile-status { margin-block: 10px; }
 
 #private-profile-form {
   display: grid;
-  gap: 16px;
-  margin-block-start: 18px;
+  gap: 14px;
+  margin-block-start: 13px;
 }
 
 #private-profile .profile-avatar-field {
@@ -45,8 +93,8 @@
 #private-profile #profile-avatar-image { object-fit: cover; }
 #private-profile #profile-avatar-empty { display: grid; place-items: center; color: var(--muted); }
 #private-profile .profile-avatar-copy { min-inline-size: 0; }
-#private-profile .profile-avatar-copy h3,
-#private-profile .profile-bio > label { font-size: 1rem; font-weight: 680; }
+#private-profile .profile-avatar-copy h4,
+#private-profile .profile-bio > label { margin: 0; font-size: 1rem; font-weight: 680; }
 
 #private-profile :is(.profile-avatar-actions, .profile-bio-details, .profile-actions) {
   display: flex;
@@ -86,6 +134,7 @@
 #private-profile .profile-bio-details { justify-content: space-between; }
 #private-profile .profile-help { color: var(--muted); font-size: .875rem; line-height: 1.4; }
 #private-profile [data-profile-count] { font-variant-numeric: tabular-nums; }
+#account [data-account-message]:empty,
 #private-profile .profile-status:empty {
   position: absolute;
   inline-size: 1px;
@@ -98,5 +147,5 @@
 #private-profile .profile-actions [aria-disabled="true"] { cursor: progress; opacity: .63; }
 
 @media (max-width: 34rem) {
-  #private-profile .profile-actions button { flex: 1 1 7rem; }
+  #private-profile .profile-actions button { inline-size: 100%; }
 }
