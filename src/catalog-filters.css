@@ -98,7 +98,8 @@
 
 .catalog-filter-controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  /* Keep the native selected value legible alongside its arrow in either locale. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr));
   align-items: end;
   gap: 9px;
   padding: 2px 12px 12px;

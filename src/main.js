@@ -2,12 +2,16 @@ import './styles.css'
 import './editor.css'
 import './catalog-posters.css'
 import { renderLibrary } from './library-view.js'
-import { renderDiscover } from './discover-view.js'
+import { continueRecords, readProgressRecency, recordProgressRecency } from './library-state.js'
+import { describeDiscoveryAction, renderDiscover } from './discover-view.js'
 import brandMark from './anibest-mark.svg?no-inline'
-import { catalog, statuses, statusLabel, catalogSearch, filterDiscovery, normalizeCatalogAnime, normalizeEntry, normalizeWatchedEpisodes, episodeProgressLimit } from './domain.js'
+import { catalog, statuses, statusLabel, filterDiscovery, normalizeCatalogAnime, normalizeEntry, normalizeWatchedEpisodes, episodeProgressLimit } from './domain.js'
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
 import { renderCatalogFilters } from './catalog-filters.js'
+import { runEditorSearch } from './editor-search.js'
 import { sync } from './sync.js'
+import { planEntryEdit, rowToken, sameInstance, storedEntry } from './watchlist-edit.js'
+import { makeGuestLibrary } from './guest-library.js'
 import { renderProfile } from './profile-view.js'
 import { PROFILE_BIO_LIMIT, normalizePrivateBio, normalizePrivateAvatar, prepareProfileAvatar } from './profile-data.js'
 import { recommendationDeck } from './recommendations.js'
@@ -16,7 +20,8 @@ import { filterSeriesOrder } from './series-order.js'
 import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
 
 const app = document.querySelector('#app')
-const guestKey = 'anibest:demo:v1'
+const legacyGuestKey = 'anibest:demo:v1'
+const guestChangeKey = 'anibest:demo:v2:changed'
 const tabs = { library: ['Moje anime', 'My anime'], discover: ['Objevovat', 'Discover'] }
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const show = (msg, error = false) => {
@@ -26,26 +31,41 @@ const show = (msg, error = false) => {
     box.textContent = msg
   }
 }
-function guestEntries() {
-  try {
-    const data = JSON.parse(localStorage.getItem(guestKey) || '[]')
-    return Array.isArray(data) ? data.flatMap((entry) => {
-      try { return [normalizeEntry(entry)] } catch { return [] }
-    }) : []
-  } catch { return [] }
+function legacyGuestEntries() {
+  const data = JSON.parse(localStorage.getItem(legacyGuestKey) || '[]')
+  if (!Array.isArray(data)) throw new TypeError('Invalid legacy guest library')
+  return data.flatMap(entry => {
+    try { return [storedEntry(entry)] } catch { return [] }
+  })
 }
 
-let entries = guestEntries()
+let guestChannel = null
+try { guestChannel = new BroadcastChannel(guestChangeKey) } catch {}
+const guestLibrary = makeGuestLibrary({
+  openDatabase: (name, version) => indexedDB.open(name, version),
+  legacyEntries: legacyGuestEntries,
+  onChange: () => {
+    if (guestChannel) guestChannel.postMessage('changed')
+    else localStorage.setItem(guestChangeKey, String(Date.now()) + ':' + Math.random())
+  },
+})
+let guestLoadVersion = 0
+let guestRefreshQueued = false
+let guestReady = false
+let entries = []
 let session = null
 let view = 'library'
 let filter = 'all'
+let libraryQuery = ''
+let continuingIds = []
+let libraryEditorScroll = 0
 let editId = ''
 let search = ''
 const skipped = new Map()
-const uncertainProgress = new Set()
+const uncertainProgress = new Map()
 const recentDecisions = []
 let lastDiscoveryAction = null
-let loading = false
+let loading = true
 let busy = false
 let loadVersion = 0
 let authVersion = 0
@@ -158,7 +178,7 @@ function discover() {
   const { items, useDemo, personalized } = currentDiscoveryDeck()
   if (!loading && (!session?.user || remoteReady)) discovery.displayedId = items[0]?.id ?? ''
   return renderDiscover({ available: items, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
-    catalogStatus: discovery.status, useDemo, loadingNext: discovery.page > 0, lastAction: lastDiscoveryAction?.action, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
+    catalogStatus: discovery.status, useDemo, loadingNext: discovery.page > 0, lastAction: lastDiscoveryAction, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
 }
 function catalogFeedback(message) {
   const status = document.querySelector('#catalog-feedback')
@@ -207,7 +227,7 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
   const filters = { ...discovery.filters }
   const recommended = recommendDiscovery()
   catalogView(focus)
-  catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
+  if (!lastDiscoveryAction) catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
   const page = discovery.page + 1
   try {
     const options = { signal: controller.signal, filters }
@@ -236,7 +256,7 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
       discovery.pendingAction = ''
       const currentCard = document.querySelector('.discover-card')?.dataset.animeId
       if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
-      catalogFeedback(discovery.status === 'error' ? tr('Kitsu není dostupné.', 'Kitsu is unavailable.') :
+      if (!lastDiscoveryAction) catalogFeedback(discovery.status === 'error' ? tr('Kitsu není dostupné.', 'Kitsu is unavailable.') :
         available().length ? tr('Tituly z Kitsu jsou načtené.', 'Kitsu titles are loaded.') :
         discovery.hasMore ? tr('Tato várka nemá vhodné tituly.', 'There are no eligible titles on this page.') : tr('V nabídce už další anime není.', 'There are no more anime to show.'))
     }
@@ -254,6 +274,8 @@ function resetDiscoveryDeck() {
 }
 function resetDiscoveryPage(filters, focus) {
   lastDiscoveryAction = null
+  catalogFeedback('')
+  show('')
   cancelDiscoveryRequest()
   discovery.filters = filters
   resetDiscoveryDeck()
@@ -263,8 +285,73 @@ function resetDiscoveryPage(filters, focus) {
 function h(template, ...values) {
   return template.replace(/\$(\d+)/g, (_, position) => String(values[Number(position)] ?? ''))
 }
+const libraryStorage = () => { try { return globalThis.localStorage } catch { return null } }
 function library() {
-  return renderLibrary({ entries, filter, loading, remoteReady, isSignedIn: Boolean(session?.user), statuses: Object.fromEntries(Object.keys(statuses).map((id) => [id, statusLabel(id)])), byId, cover, safe, h })
+  if (!loading && (!session?.user || remoteReady)) {
+    const records = entries.flatMap(entry => {
+      const anime = byId(entry.anime_id, entry.anime)
+      return anime ? [{ entry, anime }] : []
+    })
+    continuingIds = continueRecords(records, readProgressRecency(libraryStorage(), session?.user?.id), continuingIds)
+      .map(({ anime }) => anime.id)
+  }
+  return renderLibrary({ entries, filter, query: libraryQuery, continuingIds, loading, remoteReady,
+    isSignedIn: Boolean(session?.user), byId, cover, safe, h })
+}
+function updateLibraryQuery(query) {
+  libraryQuery = String(query ?? '')
+  const results = document.querySelector('#library-results')
+  if (!results || view !== 'library') return
+  const template = document.createElement('template')
+  template.innerHTML = library()
+  const next = template.content.querySelector('#library-results')
+  if (next) results.replaceWith(next)
+  if (busy || uncertainProgress.size) setBusy(busy)
+}
+function libraryActionSelector(action, id) {
+  return '[data-action="' + action + '"][data-id="' + CSS.escape(id) + '"]'
+}
+function returnToLibrary(entry, scroll, { added = false } = {}) {
+  const title = byId(entry.anime_id, entry.anime)?.title ?? ''
+  const dialog = document.querySelector('#editor[open]')
+  if (dialog) {
+    // Release native modal focus before replacing its DOM (required in WebKit).
+    dialog.close()
+    redrawAfterDialog = false // This render already includes any deferred update.
+  }
+  render()
+  if (view !== 'library') return
+  const edit = document.querySelector(libraryActionSelector('edit', entry.anime_id))
+  if (edit) {
+    edit.focus({ preventScroll: true })
+    window.scrollTo(0, scroll)
+    catalogFeedback(tr('Záznam je uložený.', 'Entry saved.'))
+    return
+  }
+  if (filter !== 'all' && entry.status !== filter) {
+    const label = statusLabel(entry.status)
+    show(h(tr('„$0“ je teď v seznamu $1.', '“$0” is now in $1.'), title, label))
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'button button-secondary library-show-saved'
+    button.dataset.action = 'show-library-status'
+    button.dataset.id = entry.status
+    button.textContent = h(tr('Otevřít $0', 'Open $0'), label)
+    document.querySelector('#feedback')?.after(button)
+    button.focus()
+    return
+  }
+  const fallback = document.querySelector(added ? '.page-title' : '#library-search') ?? document.querySelector('.page-title')
+  fallback?.focus({ preventScroll: true })
+  window.scrollTo(0, scroll)
+  catalogFeedback(tr('Záznam je uložený.', 'Entry saved.'))
+}
+function headerLanguage() {
+  const selected = localeSave?.locale ?? currentLocale
+  return h('<select id="app-language" class="header-language" aria-label="$0" aria-describedby="app-language-help"$1><option value="en" lang="en"$2>English</option><option value="cs" lang="cs"$3>Čeština</option></select><span id="app-language-help" class="catalog-sr-only">$4</span>',
+    tr('Jazyk aplikace', 'App language'), localeSave ? ' aria-disabled="true" aria-busy="true"' : '',
+    selected === 'en' ? ' selected' : '', selected === 'cs' ? ' selected' : '',
+    session?.user?.id ? tr('Jazyk se ukládá k účtu.', 'Saved to your account.') : tr('Jazyk se ukládá v tomto prohlížeči.', 'Saved in this browser.'))
 }
 function render() {
   discardPrivateProfile()
@@ -276,10 +363,10 @@ function render() {
   retainDiscoverDisclosure()
   stopEditorSearch(document.querySelector('#editor'))
   const feedback = '<p id="feedback" class="status-message" role="status" aria-atomic="true"></p>'
-  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button></div><nav class="main-nav" aria-label="$4">$0</nav></header><main id="obsah" class="workspace" tabindex="-1">$5$2$6</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
+  app.innerHTML = h('<div class="app-shell"><header class="site-header"><a href="#library" class="brand"><img class="brand-mark" src="$3" alt="" width="34" height="34">AniBest</a><div class="top-actions"><button class="button button-ghost" data-action="account">$1</button>$7</div><nav class="main-nav" aria-label="$4">$0</nav><p class="header-language-feedback" role="status" aria-atomic="true"></p></header><main id="obsah" class="workspace" tabindex="-1">$5$2$6</main><span class="catalog-sr-only" id="catalog-feedback" role="status" aria-atomic="true"></span></div><dialog class="dialog" id="editor" aria-labelledby="editor-title"></dialog><dialog class="dialog" id="account" aria-labelledby="account-title"></dialog>',
     Object.entries(tabs).map(([id,label]) => h('<a href="#$0" class="nav-link"$1>$2</a>', id, id === view ? ' aria-current="page"' : '', tr(...label))).join(''),
     session?.user ? tr('Účet', 'Account') : sync.configured ? tr('Přihlásit se', 'Sign in') : tr('Místní demo', 'Local demo'),
-    view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'), view === 'library' ? feedback : '', view === 'discover' ? feedback : '')
+    view === 'library' ? library() : discover(), brandMark, tr('Hlavní navigace', 'Main navigation'), view === 'library' ? feedback : '', view === 'discover' ? feedback : '', headerLanguage())
   document.title = tr(...tabs[view]) + ' · AniBest'
   if (busy || uncertainProgress.size) setBusy(busy)
   if (view === 'discover') {
@@ -294,54 +381,228 @@ function rerender(focus) {
 }
 function setBusy(next) {
   busy = next
-  document.querySelectorAll('[data-action="increment-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="undo-discovery"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.has(btn.dataset.id))) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
+  if (!next && guestRefreshQueued && !session?.user) {
+    guestRefreshQueued = false
+    queueMicrotask(() => void refreshGuestLibrary())
+  }
+  document.querySelectorAll('[data-action="increment-progress"],[data-action="complete-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="undo-discovery"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.get(btn.dataset.id)?.blocked)) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
 }
 function updateEntries(entry, deleteId, from = entries) {
   const id = deleteId || entry.anime_id
-  return [...(entry ? [entry] : []), ...from.filter((item) => item.anime_id !== id)]
+  if (!entry) return from.filter(item => item.anime_id !== id)
+  if (from.some(item => item.anime_id === id)) return from.map(item => item.anime_id === id ? entry : item)
+  return [entry, ...from]
 }
-async function mutate(entry, deleteId, writeProgress = false) {
+function mutateGuest(operation, accountVersion = authVersion) {
+  ++guestLoadVersion
+  return guestLibrary.mutate(() => accountVersion === authVersion && !session?.user, operation)
+}
+async function refreshGuestLibrary() {
+  if (session?.user) return
+  if (busy) { guestRefreshQueued = true; return }
+  const ticket = ++guestLoadVersion
+  const accountVersion = authVersion
+  let checked
+  let failure
+  try { checked = await guestLibrary.read() }
+  catch (error) {
+    failure = error
+    // A legacy backup is viewable when storage is disabled; it is never used for unprotected writes.
+    checked = entries
+    if (!guestReady) { try { checked = legacyGuestEntries() } catch {} }
+  }
+  if (ticket !== guestLoadVersion || accountVersion !== authVersion || session?.user) return
+  if (busy) { guestRefreshQueued = true; return }
+  const changed = !guestReady || JSON.stringify(checked) !== JSON.stringify(entries)
+  guestReady = true
+  loading = false
+  if (changed) {
+    entries = checked
+    if (!document.querySelector('dialog[open]')) render()
+    else redrawAfterDialog = true
+  }
+  if (failure) show(mutationError(failure), true)
+}
+function editResultMessage(state) {
+  switch (state) {
+    case 'deleted': return tr('Titul mezitím někdo odebral. Rozepsané změny zůstaly tady.', 'Someone removed this title. Your draft is still here.')
+    case 'replaced': return tr('Titul byl mezitím odebrán a přidán znovu. Tvůj formulář nic nepřepsal.', 'This title was removed and added again. Your draft did not overwrite it.')
+    case 'exists': return tr('Titul už je v knihovně. Nic se nepřepsalo.', 'This title is already in your library. Nothing was overwritten.')
+    case 'metadata-missing': return tr('Titul nejdřív načti v katalogu, ať můžeme uložit i název.', 'Find this title in the catalog first so its name can be saved.')
+    case 'changed': return tr('Záznam se mezitím změnil. Otevři ho znovu, než ho odebereš.', 'This entry changed. Reopen it before removing it.')
+    case 'contended': return tr('Záznam se znovu změnil. Rozepsané údaje zůstaly, zkus uložení znovu.', 'The entry changed again. Your draft is still here; try saving again.')
+    default: return tr('Záznam se mezitím změnil. Otevři ho znovu.', 'This entry changed. Reopen it to try again.')
+  }
+}
+function mutationError(error) {
+  if (error?.code === 'WATCHLIST_SCHEMA_REQUIRED') return error.message
+  if (error?.code === 'GUEST_STORE_UNAVAILABLE') return tr('Místní úložiště teď není dostupné. Zkontroluj nastavení úložiště prohlížeče.', 'Local storage is unavailable. Check your browser’s storage settings.')
+  return tr('Změnu se nepodařilo potvrdit. Rozepsané údaje zůstaly.', 'Could not confirm the change. Your draft is still here.')
+}
+async function mutate(entry, deleteId, baseline, options = {}) {
   if (busy || loading || (session?.user && !remoteReady)) return false
   const userId = session?.user?.id
   const accountVersion = authVersion
+  const form = options.form
+  const active = () => !form || (form.isConnected && form.closest('dialog')?.open)
+  const report = result => {
+    if (!active()) return
+    if (form) renderEntryResolution(form, result, deleteId ? null : baseline)
+    else if (options.completeAt && result.state === 'changed') {
+      if (view === 'library') {
+        const { action, id: focusedId } = document.activeElement?.dataset ?? {}
+        const scroll = window.scrollY
+        render()
+        const previous = action && focusedId && document.querySelector(libraryActionSelector(action, focusedId))
+        const next = previous && !previous.hidden && !previous.disabled ? previous
+          : document.querySelector(libraryActionSelector('edit', id))
+        ;(next || document.querySelector('.page-title'))?.focus({ preventScroll: true })
+        window.scrollTo(0, scroll)
+      }
+      show(tr('Počet dílů se mezitím změnil. Stav jsem nezměnila.', 'Episode progress changed in the meantime. Status wasn’t changed.'), true)
+    } else show(editResultMessage(result.state), true)
+  }
   setBusy(true)
-  const progress = document.querySelector('#editor[open] [data-edit-message]')
-  if (progress) progress.textContent = tr('Ukládám…', 'Saving…')
+  if (form) form.querySelector('[data-edit-message]').textContent = tr('Ukládám…', 'Saving…')
   else show(tr('Ukládám…', 'Saving…'))
   ++loadVersion
-  const current = userId ? entries : guestEntries()
-  const existing = entry && current.find((item) => item.anime_id === entry.anime_id)
-  const next = updateEntries(entry && !writeProgress ? { ...entry, watched_episodes: existing?.watched_episodes ?? null } : entry, deleteId, current)
+  const id = deleteId || entry.anime_id
   try {
+    let result
     if (userId) {
-      if (deleteId) await sync.remove(userId, deleteId)
-      else {
-        const { watched_episodes, ...record } = entry
-        await sync.save(userId, writeProgress ? { ...record, watched_episodes } : record)
-      }
+      result = deleteId ? await sync.removeEntry(userId, baseline)
+        : baseline ? await sync.editEntry(userId, baseline, entry, options.choices, { completeAt: options.completeAt })
+          : await sync.createEntry(userId, entry)
     } else {
-      localStorage.setItem(guestKey, JSON.stringify(next))
+      result = await mutateGuest(current => {
+        const latest = current.find(item => item.anime_id === id)
+        if (deleteId) {
+          if (!latest || !sameInstance(latest, baseline)) return { state: latest ? 'replaced' : 'deleted', current: latest, next: current }
+          if (JSON.stringify(latest) !== JSON.stringify(baseline)) return { state: 'changed', current: latest, next: current }
+          return { state: 'saved', next: updateEntries(null, id, current) }
+        }
+        if (baseline) {
+          if (options.completeAt && sameInstance(baseline, latest) &&
+              (latest.status !== 'watching' || (latest.watched_episodes ?? 0) < options.completeAt)) {
+            return { state: 'changed', current: latest, next: current }
+          }
+          const plan = planEntryEdit(baseline, entry, latest, options.choices)
+          const next = plan.state === 'saved' && Object.keys(plan.patch).length
+            ? updateEntries({ ...plan.entry, entry_revision: crypto.randomUUID() }, undefined, current) : current
+          return { ...plan, current: latest, next, progressChanged: Boolean(plan.patch && Object.hasOwn(plan.patch, 'watched_episodes')) }
+        }
+        if (latest) return { state: 'exists', entry: latest, next: current }
+        if (id.startsWith('kitsu-') && !entry.anime) return { state: 'metadata-missing', next: current }
+        const created = { ...entry, entry_instance: crypto.randomUUID(), entry_revision: crypto.randomUUID() }
+        return { state: 'saved', entry: created, next: updateEntries(created, undefined, current), progressChanged: created.watched_episodes != null }
+      }, accountVersion)
     }
-    if (accountVersion === authVersion) { entries = next; return true }
+    if (accountVersion !== authVersion || !result) return false
+    if (result.next) entries = result.next
+    else if (result.state === 'saved') entries = updateEntries(result.entry ?? null, deleteId, entries)
+    else if (result.entry || result.current) entries = updateEntries(result.current ?? result.entry, undefined, entries)
+    else if (result.state === 'deleted') entries = updateEntries(null, id, entries)
+    if (result.state === 'saved') {
+      options.onSaved?.(result.entry, result.progressChanged)
+      return true
+    }
+    if (form) redrawAfterDialog = true
+    report(result)
     return false
   } catch (error) {
-    if (accountVersion !== authVersion) return false
-    const box = document.querySelector('#editor[open] [data-edit-message]')
-    const message = error?.code === 'PROGRESS_SCHEMA_REQUIRED' ? error.message : tr('Změnu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save the change. Try again.')
-    if (box) box.textContent = message
-    else show(message, true)
+    if (accountVersion !== authVersion || !active()) return false
+    if (form) form.querySelector('[data-edit-message]').textContent = mutationError(error)
+    else show(mutationError(error), true)
     return false
   } finally { if (accountVersion === authVersion) setBusy(false) }
 }
+
+const progressQueueKey = (userId, id) => 'anibest:progress:v1:' + userId + ':' + id
+function savedProgressOperation(userId, id) {
+  const memory = uncertainProgress.get(id)?.operation
+  if (memory) return memory
+  try {
+    const operation = JSON.parse(sessionStorage.getItem(progressQueueKey(userId, id)) || 'null')
+    if (operation && rowToken.test(operation.key) && rowToken.test(operation.instance) &&
+        Number.isInteger(operation.limit) && operation.limit > 0 && operation.limit <= 9999 &&
+        Number.isFinite(Date.parse(operation.requestedAt))) return operation
+  } catch {}
+  return null
+}
+function keepProgressOperation(userId, id, operation) {
+  try { sessionStorage.setItem(progressQueueKey(userId, id), JSON.stringify(operation)) } catch {}
+}
+function retireProgressOperation(userId, id, operation) {
+  try {
+    const key = progressQueueKey(userId, id)
+    // An old completion must not clear a newer queued operation after an account switch.
+    if (JSON.parse(sessionStorage.getItem(key) || 'null')?.key === operation?.key) sessionStorage.removeItem(key)
+  } catch {}
+}
+async function commitProgress(id, limit, userId, accountVersion) {
+  const base = entries.find(item => item.anime_id === id)
+  if (userId && uncertainProgress.get(id)?.blocked) throw Object.assign(new Error(), { code: '22023' })
+  if (!userId) {
+    const result = await mutateGuest(current => {
+      const row = current.find(item => item.anime_id === id)
+      const currentLimit = episodeProgressLimit(byId(id, row?.anime))
+      if (!sameInstance(base, row) || row.status !== 'watching' || (row.watched_episodes ?? 0) >= Math.min(limit, currentLimit)) return { next: current }
+      const entry = { ...row, watched_episodes: (row.watched_episodes ?? 0) + 1, entry_revision: crypto.randomUUID() }
+      return { next: updateEntries(entry, undefined, current), entry }
+    }, accountVersion)
+    if (!result || accountVersion !== authVersion) return null
+    if (!result.entry) { entries = result.next; return null }
+    return { entries: result.next, entry: result.entry }
+  }
+  if (!base?.entry_instance) throw Object.assign(new Error(tr('Bezpečné počítadlo vyžaduje aktualizaci databáze.',
+    'Safe episode tracking requires a database update.')), { code: 'WATCHLIST_SCHEMA_REQUIRED' })
+  let operation = savedProgressOperation(userId, id)
+  if (operation && operation.instance !== base.entry_instance) {
+    retireProgressOperation(userId, id, operation)
+    uncertainProgress.delete(id)
+    throw Object.assign(new Error(), { code: 'PROGRESS_ENTRY_CHANGED' })
+  }
+  operation ??= { key: crypto.randomUUID(), instance: base.entry_instance, requestedAt: new Date().toISOString(), limit }
+  keepProgressOperation(userId, id, operation)
+  try {
+    const result = await sync.incrementProgress(userId, id, operation)
+    retireProgressOperation(userId, id, operation)
+    if (accountVersion !== authVersion) return null
+    uncertainProgress.delete(id)
+    const current = result.current
+    if (!sameInstance(base, current) || current.status !== 'watching') {
+      entries = current ? updateEntries(current, undefined, entries) : updateEntries(null, id, entries)
+      throw Object.assign(new Error(), { code: 'PROGRESS_ENTRY_CHANGED' })
+    }
+    return { entries: updateEntries(current, undefined, entries), entry: current }
+  } catch (error) {
+    if (error?.code === 'PROGRESS_UNCONFIRMED') {
+      if (accountVersion === authVersion) uncertainProgress.set(id, { operation })
+    } else {
+      // Only a definitive failure or confirmed receipt retires the pending request.
+      if (['22023', 'P0002', '55000', 'PROGRESS_ENTRY_CHANGED'].includes(error?.code)) retireProgressOperation(userId, id, operation)
+      if (accountVersion === authVersion) {
+        if (error?.code === '22023') uncertainProgress.set(id, { blocked: true })
+        else uncertainProgress.delete(id)
+      }
+    }
+    throw error
+  }
+}
+function progressError(error) {
+  if (error?.code === 'PROGRESS_UNCONFIRMED') return tr('Díl se nepodařilo potvrdit. Další klepnutí ověří stejný díl, nepřičte druhý.',
+    'Could not confirm the episode. Tap again to confirm the same episode without counting it twice.')
+  if (['P0002', '55000', 'PROGRESS_ENTRY_CHANGED'].includes(error?.code)) return tr('Titul se mezitím změnil. Obnov knihovnu.',
+    'This title changed. Refresh your library.')
+  if (error?.code === '22023') return tr('Požadavek vypršel. Obnov knihovnu a zkontroluj počet dílů.',
+    'The request expired. Refresh your library and check the episode count.')
+  return mutationError(error)
+}
 async function incrementProgress(id) {
   if (busy || loading || (session?.user && !remoteReady)) return
-  if (uncertainProgress.has(id)) {
-    show(tr('Obnov stránku, než znovu přičteš díl.', 'Reload the page before adding another episode.'), true)
-    return
-  }
   const userId = session?.user?.id
   const accountVersion = authVersion
-  const current = userId ? entries : guestEntries()
+  const current = entries
   const entry = current.find((item) => item.anime_id === id)
   const anime = byId(id, entry?.anime)
   if (entry?.status !== 'watching' || !anime) return
@@ -352,11 +613,11 @@ async function incrementProgress(id) {
   setBusy(true)
   ++loadVersion
   try {
-    const next = userId ? await sync.incrementProgress(userId, id, limit) : (entry.watched_episodes ?? 0) + 1
-    if (accountVersion !== authVersion) return
-    const updated = current.map((item) => item.anime_id === id ? { ...item, watched_episodes: next } : item)
-    if (!userId) localStorage.setItem(guestKey, JSON.stringify(updated))
-    entries = updated
+    const result = await commitProgress(id, limit, userId, accountVersion)
+    if (accountVersion !== authVersion || !result) return
+    entries = result.entries
+    const next = result.entry.watched_episodes
+    recordProgressRecency(libraryStorage(), userId, id)
     if (view === 'library') {
       const button = document.querySelector(action)
       const row = button?.closest('.library-progress')
@@ -367,22 +628,45 @@ async function incrementProgress(id) {
           total === null ? format.format(next) : format.format(next) + ' / ' + format.format(total)
         row.querySelector('.library-progress-count .library-sr-only').textContent = episodeProgressLabel(next, total)
         if (next >= limit) {
+          const finish = row.closest('[data-library-entry]')?.querySelector('[data-action="complete-progress"]')
+          if (finish) finish.hidden = false
           if (document.activeElement === button) document.querySelector(edit)?.focus({ preventScroll: true })
           button.disabled = true
         }
-        show(anime.title + ': ' + episodeProgressLabel(next, total))
+        show('')
+        catalogFeedback(anime.title + ': ' + episodeProgressLabel(next, total))
       }
     }
   } catch (error) {
     if (accountVersion === authVersion) {
-      if (userId) uncertainProgress.add(id)
-      show(error?.code === 'PROGRESS_SCHEMA_REQUIRED' ? error.message : userId ? tr('Uložení dílu se nepodařilo potvrdit. Než to zkusíš znovu, obnov stránku.',
-        "Couldn't confirm the episode was saved. Reload the page before trying again.") :
-        tr('Díl se nepodařilo uložit. Zkus to znovu.', "Couldn't save the episode. Try again."), true)
+      show(progressError(error), true)
     }
   } finally {
     if (accountVersion === authVersion) setBusy(false)
   }
+}
+
+async function finishLibraryProgress(id) {
+  if (busy || loading || (session?.user && !remoteReady)) return
+  const current = () => entries.find(entry => entry.anime_id === id)
+  const pending = current()
+  const anime = pending && byId(id, pending.anime)
+  const canFinish = entry => entry?.status === 'watching' && anime?.episodes &&
+    (entry.watched_episodes ?? 0) >= anime.episodes
+  if (!canFinish(pending)) return
+  if (!confirm(h(tr('Označit „$0“ jako dokoukané?', 'Mark “$0” as completed?'), anime.title))) return
+  const base = current()
+  if (!sameInstance(pending, base) || !canFinish(base)) {
+    show(tr('Záznam se mezitím změnil. Nic jsem nepřepsala.', 'The entry changed. Nothing was overwritten.'), true)
+    return
+  }
+  const scroll = window.scrollY
+  const completed = { ...base, status: 'completed' }
+  let saved
+  if (!await mutate(completed, undefined, base, { completeAt: anime.episodes, onSaved: row => { saved = row } })) return
+  // Only an explicit change of status releases this shortcut for the next anime.
+  continuingIds = continuingIds.filter(savedId => savedId !== id)
+  returnToLibrary(saved ?? completed, scroll)
 }
 
 async function refresh(full = false) {
@@ -394,10 +678,9 @@ async function refresh(full = false) {
   try {
     const next = await sync.load(userId)
     if (ticket !== loadVersion) return
-    const checked = next.map(normalizeEntry)
+    const checked = next.map(storedEntry)
     const changed = !remoteReady || JSON.stringify(checked) !== JSON.stringify(entries)
     entries = checked
-    uncertainProgress.clear()
     setBusy(false)
     remoteReady = true
     const active = document.querySelector('dialog[open]')
@@ -444,21 +727,31 @@ function setSession(next, event) {
   redrawAfterDialog = false
   skipped.clear()
   uncertainProgress.clear()
+  libraryQuery = ''
+  continuingIds = []
   recentDecisions.length = 0
   lastDiscoveryAction = null
   discovery.seed = newDiscoverySeed()
   cancelDiscoveryRequest()
   resetDiscoveryDeck()
-  entries = id ? [] : guestEntries()
+  entries = []
+  guestReady = false
+  guestRefreshQueued = false
   remoteReady = false
   loading = false
   if (id) {
     void refresh(true)
     void refreshAccountLocale()
-  } else rerender('.page-title')
+  } else {
+    loading = true
+    rerender('.page-title')
+    void refreshGuestLibrary()
+  }
 }
 const episodePlurals = { cs: new Intl.PluralRules('cs'), en: new Intl.PluralRules('en') }
 const editorDrafts = new WeakMap()
+const editorBaselines = new WeakMap()
+const editorConflicts = new WeakMap()
 function stopEditorSearch(dialog) {
   const state = dialog && editorRequests.get(dialog)
   if (!state) return
@@ -472,30 +765,41 @@ function catalogResults(dialog) {
   const count = dialog.querySelector('[data-result-count]')
   const list = dialog.querySelector('[data-entry-results]')
   const title = dialog.querySelector('[data-catalog-heading]')
-  const retry = dialog.querySelector('[data-catalog-retry]')
+  const error = dialog.querySelector('[data-catalog-error]')
+  const demo = error.querySelector('[data-action="preview-demo-catalog"]')
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null
-  if (retry.hidden === false && state.status !== 'error' && document.activeElement === retry) dialog.querySelector('#title-search').focus()
-  const showDemo = state.status === 'error' && !hasCatalogFilters(state.filters)
-  title.textContent = showDemo ? tr('Testovací katalog (náhrada)', 'Demo catalog (fallback)') : tr('Katalog Kitsu', 'Kitsu catalog')
-  retry.hidden = state.status !== 'error'
+  const failed = state.status === 'error'
+  const showDemo = failed && state.showDemo
+  const input = dialog.querySelector('#title-search')
+  if (!failed && error.contains(document.activeElement)) input.focus({ preventScroll: true })
+  error.hidden = !failed
+  demo.setAttribute('aria-expanded', String(Boolean(showDemo)))
+  demo.textContent = showDemo ? tr('Skrýt ukázkové tituly', 'Hide demo titles') : tr('Zobrazit ukázkové tituly', 'Show demo titles')
+  title.hidden = failed && !showDemo
+  title.textContent = showDemo ? tr('Ukázkové tituly', 'Demo titles') : tr('Katalog Kitsu', 'Kitsu catalog')
   list.setAttribute('aria-busy', String(state.status === 'loading'))
-  count.textContent = state.status === 'loading' ? tr('Hledám v Kitsu.', 'Searching Kitsu.') :
-    state.status === 'error' ? (showDemo ? tr('Kitsu není dostupné. Zobrazuji ukázky.', 'Kitsu is unavailable. Showing demo titles.') : tr('Kitsu není dostupné. Výsledky filtrů nelze načíst.', 'Kitsu is unavailable. We couldn’t load your filtered results.')) :
-    state.status === 'ready' ? tr('Počet titulů: ', 'Titles found: ') + state.items.length : tr('Zadej alespoň dva znaky.', 'Enter at least two characters.')
-  const examples = showDemo ? catalogSearch(catalog, search) : []
-  const found = showDemo ? (examples.length > 0 ? examples : catalog) : state.items
-  list.innerHTML = found.length ? h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
+  count.textContent = state.status === 'loading' ? tr('Hledám…', 'Searching…') :
+    failed ? tr('Katalog teď není dostupný. Zadaný název zůstane.', 'The catalog is unavailable. Your search stays here.') :
+    state.status === 'ready' && state.items.length ? tr('Počet titulů: ', 'Titles found: ') + state.items.length :
+    state.status === 'ready' ? tr('Žádný titul neodpovídá.', 'No titles match.') : tr('Zadej alespoň dva znaky.', 'Enter at least two characters.')
+  const found = showDemo ? catalog : state.items
+  const demoNotice = showDemo ? h('<p class="editor-meta editor-demo-note">$0</p>',
+    tr('Toto jsou fiktivní tituly, ne výsledky hledání.', 'These are fictional titles, not search results.')) : ''
+  list.innerHTML = found.length ? demoNotice + h('<ul class="editor-result-list" role="list">$0</ul>', found.map((anime) =>
     h('<li><button type="button" class="editor-result" data-action="pick" data-id="$0"><span class="editor-poster" aria-hidden="true">$1</span><span class="editor-result-copy"><strong>$2</strong><span class="editor-meta">$3</span></span><span class="editor-chevron" aria-hidden="true">›</span></button></li>',
       safe(anime.id), poster(anime), safe(anime.title), safe(editorMetadata(anime)))).join('')) :
-    state.status === 'ready' ? h('<div class="editor-no-results"><p>$0</p><button type="button" class="button button-ghost" data-action="clear-title-search">$1</button></div>', tr('Kitsu nenašlo žádný odpovídající titul.', 'Kitsu found no matching titles.'), tr('Vymazat hledání', 'Clear search')) : ''
+    state.status === 'ready' ? h('<div class="editor-no-results"><p>$0</p><button type="button" class="button button-ghost" data-action="clear-title-search">$1</button></div>',
+      tr('Zkus jiný název nebo uprav filtry.', 'Try another title or change your filters.'), tr('Vymazat hledání', 'Clear search')) : ''
   if (focused) {
     const replacement = [...list.querySelectorAll('[data-id]')].find((item) => item.dataset.id === focused)
-    ;(replacement || dialog.querySelector('#title-search'))?.focus()
+    ;(replacement || input)?.focus({ preventScroll: true })
   }
 }
 function queueEditorSearch(dialog, immediate = false) {
   const state = editorRequests.get(dialog)
+  if (!state) return
   stopEditorSearch(dialog)
+  state.showDemo = false
   const query = search.trim()
   const version = state.version
   const { genre, age } = state.filters
@@ -504,25 +808,12 @@ function queueEditorSearch(dialog, immediate = false) {
   state.status = [...query].length >= 2 ? 'loading' : 'idle'
   catalogResults(dialog)
   if (state.status !== 'loading') return
-  state.timer = setTimeout(async () => {
-    if (!dialog.isConnected || !dialog.open || editId || version !== state.version) return
-    const controller = new AbortController()
-    state.controller = controller
-    const current = () => dialog.isConnected && dialog.open && !editId && version === state.version && !controller.signal.aborted
-    try {
-      const items = await searchAnime(query, { signal: controller.signal, filters })
-      if (!current()) return
-      state.items = rememberAnime(items)
-      state.status = 'ready'
-    } catch {
-      if (!current()) return
-      state.status = 'error'
-    } finally {
-      if (current()) {
-        state.controller = null
-        catalogResults(dialog)
-      }
-    }
+  state.timer = setTimeout(() => {
+    void runEditorSearch({
+      state, version, query, filters, load: searchAnime, remember: rememberAnime,
+      isPickerOpen: () => dialog.isConnected && dialog.open && !editId && editorRequests.get(dialog) === state,
+      render: () => catalogResults(dialog),
+    })
   }, immediate ? 0 : 280)
 }
 function updatePickerFilters(dialog, filters, focus) {
@@ -541,21 +832,24 @@ function editorMetadata(anime) {
   const unit = tr({ one: 'díl', few: 'díly' }[plurals] || 'dílů', plurals === 'one' ? 'episode' : 'episodes')
   return `${genre} · ${anime.episodes} ${unit}`
 }
-function editor(id = '') {
+function editor(id = '', { query = '' } = {}) {
   if (id && !byId(id)) return
   editId = id
-  search = ''
+  search = id ? '' : String(query).slice(0, 100)
   const dialog = document.querySelector('#editor')
   dialog.dataset.mode = id ? 'edit' : 'add'
   editorDrafts.set(dialog, new Map())
+  editorBaselines.set(dialog, new Map())
   const filters = { ...defaultCatalogFilters }
   editorRequests.set(dialog, { status: 'idle', items: [], version: 0, timer: null, controller: null, filters })
   dialog.setAttribute('aria-describedby', 'editor-description')
-  dialog.innerHTML = h(`<header class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">${tr('Zavřít', 'Close')}</button></header><div class="editor-catalog" data-title-search><label class="field">${tr('Název anime', 'Anime title')}<input type="search" id="title-search" placeholder="${tr('Např. Naruto', 'E.g. Naruto')}" maxlength="100" autocomplete="off"></label><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>${tr('Katalog Kitsu', 'Kitsu catalog')}</h3><span data-result-count role="status" aria-atomic="true"></span></div><div data-entry-results></div><button hidden type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">${tr('Zkusit Kitsu znovu', 'Retry Kitsu')}</button><p class="catalog-attribution">${tr('Data a plakáty:', 'Catalog and posters:')} <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>`,
+  dialog.innerHTML = h(`<div class="editor-header"><div><h2 id="editor-title">$0</h2><p id="editor-description">$1</p></div><button type="button" class="button button-ghost editor-close" data-action="close">${tr('Zavřít', 'Close')}</button></div><div class="editor-catalog" data-title-search><label class="field">${tr('Název anime', 'Anime title')}<input type="search" id="title-search" value="$3" placeholder="${tr('Např. Naruto', 'E.g. Naruto')}" maxlength="100" autocomplete="off"></label><p class="editor-meta editor-search-status" data-result-count role="status" aria-atomic="true"></p><div class="editor-catalog-error" data-catalog-error hidden><button type="button" class="button button-secondary" data-catalog-retry data-action="retry-search">${tr('Zkusit znovu', 'Try again')}</button><button type="button" class="button button-ghost" data-action="preview-demo-catalog" aria-expanded="false" aria-controls="editor-search-results">${tr('Zobrazit ukázkové tituly', 'Show demo titles')}</button></div><div data-editor-filters>$2</div><div class="editor-results-heading"><h3 data-catalog-heading>${tr('Katalog Kitsu', 'Kitsu catalog')}</h3></div><div id="editor-search-results" data-entry-results></div><p class="catalog-attribution">${tr('Data a plakáty:', 'Catalog and posters:')} <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a></p></div><form id="entry-form"><div id="entry-fields"></div><p data-edit-message role="status" aria-atomic="true"></p></form>`,
     id ? tr('Upravit záznam', 'Edit entry') : tr('Zapsat anime', 'Add anime'),
-    id ? tr('Změň stav, počet zhlédnutých dílů, hodnocení nebo poznámku.', 'Change the status, episodes watched, rating, or note.') : tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.'), renderCatalogFilters(filters, 'search'))
+    id ? tr('Změň stav, počet zhlédnutých dílů, hodnocení nebo poznámku.', 'Change the status, episodes watched, rating, or note.') : tr('Vyhledej titul v katalogu Kitsu.', 'Search the Kitsu catalog for an anime.'), renderCatalogFilters(filters, 'search'), safe(search))
+  dialog.querySelector('#entry-form').insertAdjacentHTML('beforeend', '<div data-entry-resolution></div>')
   renderEntryFields()
   dialog.showModal()
+  if (!id && search.trim()) queueEditorSearch(dialog)
   dialog.querySelector(id ? 'select[name="status"]' : '#title-search')?.focus()
 }
 function renderEntryFields() {
@@ -576,22 +870,59 @@ function renderEntryFields() {
   catalogPane.hidden = true
   form.hidden = false
   form.querySelector('[data-edit-message]').textContent = ''
-  const record = entries.find((entry) => entry.anime_id === editId)
+  editorConflicts.delete(form)
+  form.querySelector('[data-entry-resolution]').replaceChildren()
+  const baselines = editorBaselines.get(dialog)
+  if (!baselines.has(editId)) baselines.set(editId, entries.find(entry => entry.anime_id === editId) ?? null)
+  const record = baselines.get(editId)
   const draft = editorDrafts.get(dialog).get(editId)
   const values = draft ?? record
-  const progressBaseline = draft?.progressBaseline ?? record?.watched_episodes ?? ""
+  const progressBaseline = record?.watched_episodes ?? ""
   const editorProgress = draft?.watched_episodes ?? record?.watched_episodes ?? ""
   const maxProgress = Math.max(episodeProgressLimit(anime), record?.watched_episodes ?? 0)
   description.textContent = record ? tr('Změň stav, počet zhlédnutých dílů, hodnocení nebo poznámku.', 'Change the status, episodes watched, rating, or note.') : tr('Zvol stav a případně doplň hodnocení.', 'Choose a status and add an optional rating.')
-  const options = Object.keys(statuses).map((id) => h('<option value="$0"$1>$2</option>',
-    id, id === (values?.status || 'completed') ? ' selected' : '', safe(statusLabel(id)))).join('')
-  box.innerHTML = h(`<header class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</header><div class="editor-fields"><label class="field">${tr('Stav', 'Status')}<select name="status">$3</select></label><div class="field"><label for="editor-rating">${tr('Hodnocení', 'Rating')} <small class="editor-optional">${tr('nepovinné', 'optional')}</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">${tr('Od 1 do 10', 'From 1 to 10')}</small></div><label class="field"><span>$8</span><input type="number" name="watched_episodes" min="0" max="$9" step="1" inputmode="numeric" value="$10" data-initial-progress="$11"></label><label class="field editor-notes"><span>${tr('Poznámka', 'Note')} <small class="editor-optional">${tr('nepovinná', 'optional')}</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7`,
+  const chosenStatus = values?.status || ''
+  const options = h('<option value="" disabled hidden$0>$1</option>', chosenStatus ? '' : ' selected',
+    tr('Vyber stav', 'Choose status')) + Object.keys(statuses).map((id) => h('<option value="$0"$1>$2</option>',
+    id, id === chosenStatus ? ' selected' : '', safe(statusLabel(id)))).join('')
+  const progressHidden = !record && chosenStatus !== 'watching'
+  box.innerHTML = h(`<div class="editor-selected"><div><h3 id="editor-selected-title" tabindex="-1">$0</h3><p class="editor-meta">$1</p></div>$2</div><div class="editor-fields"><label class="field">${tr('Stav', 'Status')}<select name="status" required>$3</select></label><div class="field"><label for="editor-rating">${tr('Hodnocení', 'Rating')} <small class="editor-optional">${tr('nepovinné', 'optional')}</small></label><input id="editor-rating" type="number" name="rating" min="1" max="10" inputmode="numeric" aria-describedby="editor-rating-help" value="$4"><small class="editor-meta" id="editor-rating-help">${tr('Od 1 do 10', 'From 1 to 10')}</small></div><label class="field" data-editor-progress$12><span>$8</span><input$13 type="number" name="watched_episodes" min="0" max="$9" step="1" inputmode="numeric" value="$10" data-initial-progress="$11"></label><label class="field editor-notes"><span>${tr('Poznámka', 'Note')} <small class="editor-optional">${tr('nepovinná', 'optional')}</small></span><textarea name="note" rows="3" maxlength="1000">$5</textarea></label></div><div class="editor-actions"><button class="button button-primary" type="submit">$6</button></div>$7`,
     safe(anime.title), safe(editorMetadata(anime)),
     dialog.dataset.mode === 'add' ? h('<button type="button" class="button button-ghost" data-action="change-title">$0</button>', tr('Vybrat jiný titul', 'Choose a different title')) : '',
     options, safe(values?.rating ?? ''), safe(values?.note ?? ''),
     record ? tr('Uložit změny', 'Save changes') : tr('Přidat do knihovny', 'Add to library'),
     record ? h('<div class="editor-remove"><p class="editor-meta">$0</p><button type="button" class="button button-ghost" data-action="remove">$1</button></div>', tr('Odebráním se smaže i hodnocení a poznámka.', 'Removing this entry also deletes your rating and note.'), tr('Odebrat z knihovny', 'Remove from library')) : '',
-    tr('Zhlédnuté díly', 'Episodes watched'), maxProgress, safe(editorProgress), safe(progressBaseline))
+    tr('Zhlédnuté díly', 'Episodes watched'), maxProgress, safe(editorProgress), safe(progressBaseline),
+    progressHidden ? ' hidden' : '', progressHidden ? ' disabled' : '')
+}
+const editFieldLabels = {
+  status: () => tr('Stav', 'Status'), rating: () => tr('Hodnocení', 'Rating'),
+  note: () => tr('Poznámka', 'Note'), watched_episodes: () => tr('Zhlédnuté díly', 'Episodes watched'),
+}
+function formatConflictValue(field, value) {
+  if (value === '' || value === null) return tr('Prázdné', 'Empty')
+  return field === 'status' ? statusLabel(value) : String(value)
+}
+function renderEntryResolution(form, result, baseline) {
+  const box = form.querySelector('[data-entry-resolution]')
+  const message = form.querySelector('[data-edit-message]')
+  const conflicts = result.conflicts ?? []
+  editorConflicts.set(form, conflicts)
+  if (result.state !== 'conflict') {
+    message.textContent = editResultMessage(result.state)
+    box.innerHTML = result.state === 'deleted' && (baseline?.anime || demoById.has(baseline?.anime_id))
+      ? h('<button type="submit" class="button button-secondary" name="entry-action" value="re-add">$0</button>',
+        tr('Přidat titul znovu', 'Add title again')) : ''
+    return
+  }
+  message.textContent = tr('Někdo mezitím upravil stejný údaj. Vyber, kterou hodnotu chceš uložit.',
+    'Someone changed the same field. Choose which value to save.')
+  box.innerHTML = conflicts.map(({ field, mine, saved }) => h(
+    '<fieldset class="editor-conflict"><legend>$0</legend><label><input type="radio" name="resolve-$1" value="mine" required><span><strong>$2</strong><span>$3</span></span></label><label><input type="radio" name="resolve-$1" value="saved" required><span><strong>$4</strong><span>$5</span></span></label></fieldset>',
+    editFieldLabels[field](), field, tr('Moje změna', 'My change'), safe(formatConflictValue(field, mine)),
+    tr('Uložená hodnota', 'Saved value'), safe(formatConflictValue(field, saved)),
+  )).join('') + h('<button type="submit" class="button button-secondary">$0</button>', tr('Uložit vybrané hodnoty', 'Save selected values'))
+  box.querySelector('input')?.focus()
 }
 function account({ email = '', focus = '' } = {}) {
   const dialog = document.querySelector('#account')
@@ -614,18 +945,13 @@ function drawAccount(dialog, email = '') {
       tr('Na mobilu i PC použij stejný e-mail. Místní demo se do účtu automaticky nepřenáší.', 'Use the same email on mobile and desktop. Demo entries don\'t transfer to your account.'),
       tr('E-mail', 'Email'), safe(email), tr('Poslat přihlašovací odkaz', 'Send sign-in link'))
     : h('<p>$0</p>', tr('Teď zkoušíš místní demo. Záznamy zůstávají jen v tomhle prohlížeči.', 'You\'re in the local demo. Your entries stay in this browser.'))
-  const selected = localeSave?.locale ?? currentLocale
-  const language = h('<label class="field" for="account-language">$0<select id="account-language" aria-describedby="account-language-help"$1><option value="en" lang="en"$2>English</option><option value="cs" lang="cs"$3>Čeština</option></select></label><p class="editor-meta" id="account-language-help">$4</p>',
-    tr('Jazyk aplikace', 'App language'), localeSave ? ' aria-disabled="true" aria-busy="true"' : '',
-    selected === 'en' ? ' selected' : '', selected === 'cs' ? ' selected' : '',
-    signedIn ? tr('Jazyk se ukládá k účtu.', 'Saved to your account.') : tr('Jazyk se ukládá v tomto prohlížeči.', 'Saved in this browser.'))
   const identity = signedIn ? h('<p class="account-settings-email">$0 <strong>$1</strong></p>',
     tr('Přihlášený účet:', 'Signed in as:'), safe(session.user.email)) : ''
   const profile = signedIn ? '<section id="private-profile" data-account-profile aria-labelledby="private-profile-title"></section>' : ''
   const signOut = signedIn ? h('<button type="button" class="button button-secondary" data-action="sign-out">$0</button>', tr('Odhlásit se', 'Sign out')) : ''
   const heading = signedIn ? tr('Můj účet', 'My account') : sync.configured ? tr('Účet AniBest', 'AniBest account') : tr('Místní demo', 'Local demo')
-  dialog.innerHTML = h('<header class="account-settings-header"><h2 id="account-title" tabindex="-1">$0</h2><button type="button" class="button button-ghost" data-action="close">$1</button>$2</header><div class="account-box">$3$4<section class="account-settings-options" aria-label="$7">$5<p role="status" aria-atomic="true" data-account-message></p>$6</section></div>',
-    heading, tr('Zavřít', 'Close'), identity, login, profile, language, signOut, tr('Nastavení účtu', 'Account settings'))
+  dialog.innerHTML = h('<header class="account-settings-header"><h2 id="account-title" tabindex="-1">$0</h2><button type="button" class="button button-ghost" data-action="close">$1</button>$2</header><div class="account-box">$3$4<section class="account-settings-options" aria-label="$7"><p role="status" aria-atomic="true" data-account-message></p>$6</section></div>',
+    heading, tr('Zavřít', 'Close'), identity, login, profile, '', signOut, tr('Nastavení účtu', 'Account settings'))
   if (signedIn && privateProfile?.dialog === dialog) {
     drawPrivateProfile(privateProfile)
     refreshProfileControls(privateProfile)
@@ -795,7 +1121,6 @@ function accountFeedback(message, error = false) {
   } else show(message, error)
 }
 function accountFocus(active) {
-  if (active?.id === 'account-language') return '#account-language'
   if (active?.matches('input[name="email"]')) return 'input[name="email"]'
   if (active?.matches('#login-form button[type="submit"]')) return '#login-form button[type="submit"]'
   if (active?.dataset.action === 'sign-out') return '[data-action="sign-out"]'
@@ -830,14 +1155,32 @@ function applyLocale(locale, fromAccount = false) {
   const email = openAccount?.querySelector('input[name="email"]')?.value ?? ''
   const active = document.activeElement
   const focus = openAccount ? accountFocus(active) : ''
+  const editorTrigger = active?.matches('button[data-action="add"],button[data-action="edit"]')
+    ? { action: active.dataset.action, id: active.dataset.id } : null
   setLocale(locale)
   render()
   if (openAccount) {
     document.querySelector('[data-action="account"]')?.focus({ preventScroll: true })
     account({ email, focus })
   } else if (active && active !== document.body) {
-    const next = active.id ? document.getElementById(active.id) : null
+    const next = (active.id ? document.getElementById(active.id) : null) || (editorTrigger
+      ? [...document.querySelectorAll('button[data-action="' + editorTrigger.action + '"]')].find((item) => item.dataset.id === editorTrigger.id) : null)
     ;(next || document.querySelector('.page-title'))?.focus({ preventScroll: true })
+  }
+}
+function languageFeedback(message, error = false) {
+  const status = document.querySelector('.header-language-feedback')
+  if (status) {
+    status.dataset.error = String(error)
+    status.textContent = message
+  }
+}
+function releaseLanguageControl(value) {
+  const control = document.querySelector('#app-language')
+  if (control) {
+    control.value = value
+    control.removeAttribute('aria-disabled')
+    control.removeAttribute('aria-busy')
   }
 }
 async function changeLocale(select) {
@@ -851,7 +1194,7 @@ async function changeLocale(select) {
   if (!userId) {
     const saved = saveGuestLocale(locale)
     applyLocale(locale)
-    if (!saved) accountFeedback(tr('Jazyk se změnil, ale v prohlížeči se neuložil.', 'The language changed, but this browser couldn’t save it.'), true)
+    if (!saved) languageFeedback(tr('Jazyk se změnil, ale v prohlížeči se neuložil.', 'The language changed, but this browser couldn’t save it.'), true)
     return
   }
   const ticket = { locale, userId, accountVersion: authVersion }
@@ -860,25 +1203,21 @@ async function changeLocale(select) {
   const active = () => localeSave === ticket && ticket.accountVersion === authVersion && session?.user?.id === userId
   select.setAttribute('aria-disabled', 'true')
   select.setAttribute('aria-busy', 'true')
-  accountFeedback(tr('Ukládám jazyk účtu…', 'Saving account language…'))
+  languageFeedback(tr('Ukládám jazyk účtu…', 'Saving account language…'))
   try {
     const profile = await sync.saveLocale(locale, userId)
     if (!active()) return
     if (profile?.id !== userId || normalizeLocale(profile.user_metadata?.anibest_locale) !== locale) throw new Error('Unconfirmed account language')
     session = { ...session, user: profile }
     localeSave = null
+    releaseLanguageControl(locale)
     applyLocale(locale, true)
-    accountFeedback(tr('Jazyk účtu je uložený.', 'Account language saved.'))
+    languageFeedback(tr('Jazyk účtu je uložený.', 'Account language saved.'))
   } catch {
     if (!active()) return
     localeSave = null
-    const control = document.querySelector('#account-language')
-    if (control) {
-      control.value = currentLocale
-      control.removeAttribute('aria-disabled')
-      control.removeAttribute('aria-busy')
-    }
-    accountFeedback(tr('Jazyk účtu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save your account language. Try again.'), true)
+    releaseLanguageControl(currentLocale)
+    languageFeedback(tr('Jazyk účtu se nepodařilo uložit. Zkus to znovu.', 'We couldn’t save your account language. Try again.'), true)
   }
 }
 
@@ -899,17 +1238,37 @@ async function changeDiscoveryLibrary(entry, undo = false) {
   if (busy || loading || (session?.user && !remoteReady)) return false
   const userId = session?.user?.id
   const version = authVersion
-  const current = userId ? entries : guestEntries()
+  const current = entries
   const existing = current.find((record) => record.anime_id === entry.anime_id)
-  if (undo ? !uneditedDiscoveryEntry(existing, entry) : Boolean(existing)) return false
+  if (undo ? !uneditedDiscoveryEntry(existing, entry) || !sameInstance(existing, entry) || existing.entry_revision !== entry.entry_revision : Boolean(existing)) return false
   setBusy(true)
   ++loadVersion
   try {
     let written = true
     if (userId) {
-      written = undo ? await sync.undoDiscoverySave(userId, entry) : await sync.saveDiscovery(userId, entry)
+      written = undo ? await sync.undoDiscoverySave(userId, entry) : await sync.saveDiscovery(userId, entry, { stamps: true })
+      if (written && !undo) {
+        const stamped = storedEntry({ ...entry, ...written })
+        if (!stamped.entry_instance || !stamped.entry_revision) throw new Error('Unconfirmed discovery identity')
+        entry.entry_instance = stamped.entry_instance
+        entry.entry_revision = stamped.entry_revision
+      }
     } else {
-      localStorage.setItem(guestKey, JSON.stringify(updateEntries(undo ? null : entry, undo ? entry.anime_id : '', current)))
+      const result = await mutateGuest(latest => {
+        const existing = latest.find(record => record.anime_id === entry.anime_id)
+        if (undo ? !uneditedDiscoveryEntry(existing, entry) || !sameInstance(existing, entry) || existing.entry_revision !== entry.entry_revision : Boolean(existing)) {
+          return { next: latest, written: false }
+        }
+        const created = undo ? null : { ...entry, entry_instance: crypto.randomUUID(), entry_revision: crypto.randomUUID() }
+        return { next: updateEntries(created, undo ? entry.anime_id : '', latest), written: true, created }
+      }, version)
+      if (version !== authVersion || !result) return false
+      entries = result.next
+      if (result.created) {
+        entry.entry_instance = result.created.entry_instance
+        entry.entry_revision = result.created.entry_revision
+      }
+      return result.written
     }
     if (version !== authVersion || !written) return false
     entries = updateEntries(undo ? null : entry, undo ? entry.anime_id : '', current)
@@ -922,6 +1281,7 @@ async function changeDiscoveryLibrary(entry, undo = false) {
 async function undoDiscovery() {
   const last = lastDiscoveryAction
   if (!last || view !== 'discover' || busy || loading || (session?.user && !remoteReady)) return
+  show('')
   const version = authVersion
   const filters = discovery.filters
   if (last.action === 'save') {
@@ -961,7 +1321,7 @@ async function undoDiscovery() {
     if (restore) discovery.displayedId = last.anime.id
     const focus = restore && (active?.dataset.action === 'undo-discovery' || active === document.body) ? '#discover-title' : ''
     catalogView(focus)
-    show(tr('Poslední tah byl vrácen.', 'Last swipe undone.'))
+    if (restore) catalogFeedback(tr('Tah u „' + last.anime.title + '“ byl vrácen.', 'Undid the action for “' + last.anime.title + '”.'))
   } else if (document.querySelector('dialog[open]')) redrawAfterDialog = true
   else render()
 }
@@ -969,9 +1329,11 @@ async function undoDiscovery() {
 async function discoveryAction(action, id) {
   const anime = available()[0]
   if (view !== 'discover' || !anime || anime.id !== id || busy || loading || (session?.user && !remoteReady)) return
+  show('')
   if (action === 'skip') {
     skipped.set(anime.id, anime)
     rememberDiscoveryDecision(anime, 'skip')
+    catalogFeedback(describeDiscoveryAction(lastDiscoveryAction))
     discovery.displayedId = ''
     const hasNext = available().length > 0
     const focus = hasNext ? '[data-action="skip"]' : '[data-action="undo-discovery"]'
@@ -986,7 +1348,7 @@ async function discoveryAction(action, id) {
     if (!(await changeDiscoveryLibrary(entry))) {
       if (version !== authVersion) return
       if (session?.user) await refresh()
-      if (version === authVersion && view === 'discover') show(tr('Titul už byl v knihovně. Nic jsem nepřepsala.', 'The title was already in your watchlist. Nothing was overwritten.'))
+      if (version === authVersion && view === 'discover' && discovery.filters === filters) show(tr('Titul už byl v knihovně. Nic jsem nepřepsala.', 'The title was already in your watchlist. Nothing was overwritten.'))
       return
     }
     if (version !== authVersion) return
@@ -1001,9 +1363,9 @@ async function discoveryAction(action, id) {
       else catalogView(focus)
     } else if (document.querySelector('dialog[open]')) redrawAfterDialog = true
     else render()
-    show(tr('Přidáno do seznamu Chci vidět.', 'Added to Plan to watch.'))
+    if (view === 'discover' && discovery.filters === filters) catalogFeedback(describeDiscoveryAction(lastDiscoveryAction))
   } catch {
-    if (version === authVersion) show(tr('Titul se nepodařilo přidat. Zkus to znovu.', "Couldn't add the title. Try again."), true)
+    if (version === authVersion && view === 'discover' && discovery.filters === filters) show(tr('Titul se nepodařilo přidat. Zkus to znovu.', "Couldn't add the title. Try again."), true)
   }
 }
 function wireSwipe() {
@@ -1055,6 +1417,8 @@ app.addEventListener('close', (event) => {
   if (redrawAfterDialog && !document.querySelector('dialog[open]')) { redrawAfterDialog = false; rerender(id === 'account' ? '[data-action="account"]' : '.page-title') }
 }, true)
 app.addEventListener('input', (event) => {
+  if (event.target.id === 'library-search') { updateLibraryQuery(event.target.value); return }
+  if (event.target.matches('#library-first-add input')) event.target.setCustomValidity('')
   if (event.target.matches('#private-profile-form textarea[name="bio"]') && livePrivateProfile(privateProfile)) {
     privateProfile.bio = event.target.value
     refreshProfileControls(privateProfile)
@@ -1067,8 +1431,14 @@ app.addEventListener('input', (event) => {
 })
 app.addEventListener('change', (event) => {
   const select = event.target
+  if (select.matches('#editor select[name="status"]') && !entries.some(entry => entry.anime_id === editId)) {
+    const field = select.closest('form').querySelector('[data-editor-progress]')
+    field.hidden = select.value !== 'watching'
+    field.querySelector('input').disabled = field.hidden
+    return
+  }
   if (select.id === 'profile-avatar-file') { void selectProfileAvatar(select); return }
-  if (select.id === 'account-language' && select.closest('#account')?.open) {
+  if (select.id === 'app-language' && select.closest('.site-header')) {
     void changeLocale(select)
     return
   }
@@ -1109,12 +1479,23 @@ app.addEventListener('click', async (event) => {
   }
   if (action === 'refresh') return refresh(true)
   if (action === 'increment-progress') return incrementProgress(id)
+  if (action === 'complete-progress') return finishLibraryProgress(id)
+  if (action === 'clear-library-search') {
+    const input = document.querySelector('#library-search')
+    if (input) { input.value = ''; input.focus({ preventScroll: true }); updateLibraryQuery('') }
+    return
+  }
+  if (action === 'show-library-status' && Object.hasOwn(statuses, id)) {
+    filter = id; libraryQuery = ''
+    return rerender('[data-action="filter"][aria-pressed=true]')
+  }
   if (action === 'filter') { filter = id; return rerender('[data-action="filter"][aria-pressed=true]') }
   if (action === 'add' || action === 'edit') {
     if (loading || busy || (session?.user && !remoteReady)) {
       show(tr('Nejdřív načti svoji knihovnu.', 'Load your library first.'), true)
       return
     }
+    libraryEditorScroll = window.scrollY
     return editor(id)
   }
   if (action === 'pick' && byId(id)) {
@@ -1143,7 +1524,17 @@ app.addEventListener('click', async (event) => {
     input.focus()
     return
   }
-  if (action === 'retry-search') { const dialog = btn.closest('#editor'); dialog.querySelector('#title-search').focus(); return queueEditorSearch(dialog, true) }
+  if (action === 'retry-search' || action === 'preview-demo-catalog') {
+    const dialog = btn.closest('#editor')
+    const state = dialog && editorRequests.get(dialog)
+    if (!dialog?.open || editId || state?.status !== 'error') return
+    if (action === 'preview-demo-catalog') {
+      state.showDemo = !state.showDemo
+      return catalogResults(dialog)
+    }
+    dialog.querySelector('#title-search')?.focus({ preventScroll: true })
+    return queueEditorSearch(dialog, true)
+  }
   if (action === 'discover-genre') {
     if (view === 'discover' && btn.closest('[data-discover-genre-list]') && catalogFilters.genre.includes(id) && discovery.filters.genre !== id) {
       resetDiscoveryPage({ ...discovery.filters, genre: id }, genreButton(id))
@@ -1164,13 +1555,19 @@ app.addEventListener('click', async (event) => {
   if (action === 'undo-discovery') return undoDiscovery()
   if (action === 'reset-skipped') {
     lastDiscoveryAction = null
+    show('')
+    catalogFeedback('')
     skipped.clear()
     recentDecisions.length = 0
     return catalogView('[data-action="skip"]')
   }
   if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)
   if (action === 'remove' && !busy && confirm(tr('Odebrat anime i tvoji poznámku z knihovny?', 'Remove this anime and your note from your library?'))) {
-    if (await mutate(null,editId)) { rerender('.page-title'); show(tr('Anime je odebrané.', 'Anime removed.')) }
+    const dialog = btn.closest('#editor')
+    const baseline = editorBaselines.get(dialog).get(editId)
+    if (baseline && await mutate(null, editId, baseline, { form: dialog.querySelector('#entry-form') })) {
+      rerender('.page-title'); show(tr('Anime je odebrané.', 'Anime removed.'))
+    }
   }
   if (action === 'sign-out') {
     if (privateProfile?.busy || localeSave) return
@@ -1186,26 +1583,44 @@ app.addEventListener('submit', async (event) => {
   event.preventDefault()
   const form = event.target
   if (form.id === 'private-profile-form') return persistPrivateProfile(form)
+  if (form.id === 'library-first-add') {
+    if (loading || busy || (session?.user && !remoteReady)) return
+    const input = form.elements.namedItem('title')
+    const query = input.value.trim()
+    if (query.length < 2) {
+      input.setCustomValidity(tr('Zadej aspoň dva znaky.', 'Enter at least two characters.'))
+      input.reportValidity()
+      return
+    }
+    libraryEditorScroll = window.scrollY
+    editor('', { query })
+    return
+  }
   if (form.id === 'entry-form' && editId) {
     const data = new FormData(form)
     const note = data.get('note')
+    const id = editId
+    const dialog = form.closest('#editor')
+    const baseline = editorBaselines.get(dialog).get(id)
+    const reAdd = event.submitter?.value === 're-add'
     const progressInput = form.elements.namedItem('watched_episodes')
-    const progressValue = data.get('watched_episodes')
-    let writeProgress = Boolean(progressInput && progressValue !== progressInput.dataset.initialProgress)
-    let watched_episodes = null
-    if (writeProgress) {
-      try {
-        watched_episodes = normalizeWatchedEpisodes(progressValue)
-        writeProgress = watched_episodes !== normalizeWatchedEpisodes(progressInput.dataset.initialProgress)
-        if (writeProgress && watched_episodes !== null && watched_episodes > Number(progressInput.max)) throw new RangeError()
-      } catch {
-        form.querySelector('[data-edit-message]').textContent = tr('Zadej platný počet zhlédnutých dílů.', 'Enter a valid number of watched episodes.')
-        return
-      }
+    let watched_episodes
+    try {
+      watched_episodes = normalizeWatchedEpisodes(data.get('watched_episodes'))
+      if (watched_episodes !== null && watched_episodes !== (baseline?.watched_episodes ?? null) && watched_episodes > Number(progressInput.max)) throw new RangeError()
+    } catch {
+      form.querySelector('[data-edit-message]').textContent = tr('Zadej platný počet zhlédnutých dílů.', 'Enter a valid number of watched episodes.')
+      return
     }
+    const choices = Object.fromEntries((editorConflicts.get(form) ?? []).flatMap(conflict => {
+      const use = data.get('resolve-' + conflict.field)
+      return use === 'mine' || use === 'saved' ? [[conflict.field, { ...conflict, use }]] : []
+    }))
     let entry
-    try { entry = normalizeEntry({anime_id:editId,anime:savedAnime(editId),status:data.get('status'),rating:data.get('rating'),note,...(writeProgress ? { watched_episodes } : {})}) }
-    catch (error) {
+    try {
+      entry = normalizeEntry({ anime_id: id, anime: baseline?.anime ?? savedAnime(id),
+        status: data.get('status'), rating: data.get('rating'), note, watched_episodes })
+    } catch (error) {
       const noteTooLong = typeof note === 'string' && note.trim().length > 1000
       const message = noteTooLong ? tr('Poznámka může mít nejvýše 1 000 znaků.', 'Your note can be at most 1,000 characters.') :
         error instanceof RangeError ? tr('Hodnocení musí být celé číslo od 1 do 10.', 'Enter a whole-number rating from 1 to 10.') :
@@ -1213,7 +1628,15 @@ app.addEventListener('submit', async (event) => {
       form.querySelector('[data-edit-message]').textContent = message
       return
     }
-    if (await mutate(entry, undefined, writeProgress)) { filter = 'all'; rerender('.page-title'); show(tr('Záznam je uložený.', 'Entry saved.')) }
+    const added = dialog.dataset.mode === 'add' || reAdd
+    const accountId = session?.user?.id
+    let saved
+    if (await mutate(entry, undefined, reAdd ? null : baseline, { form, choices, onSaved: (row, progressChanged) => {
+      saved = row
+      if (progressChanged) recordProgressRecency(libraryStorage(), accountId, id)
+    } })) {
+      returnToLibrary(saved ?? entry, libraryEditorScroll, { added })
+    }
   }
   if (form.id === 'login-form' && !loginBusy) {
     const button = form.querySelector('button')
@@ -1240,23 +1663,23 @@ document.querySelector('.skip-link').addEventListener('click', (event) => {
   target?.focus({ preventScroll: true })
   target?.scrollIntoView()
 })
-window.addEventListener('storage', (event) => {
-  if ((event.key === guestKey || event.key === null) && !session?.user) {
-    entries = guestEntries()
-    if (!document.querySelector('dialog[open]')) render()
-    else redrawAfterDialog = true
-  }
+guestChannel?.addEventListener('message', () => void refreshGuestLibrary())
+window.addEventListener('storage', event => {
+  if (event.key === guestChangeKey || event.key === null) void refreshGuestLibrary()
 })
+window.addEventListener('focus', () => { if (!session?.user) void refreshGuestLibrary() })
 window.addEventListener('hashchange', () => {
   const next = location.hash === '#discover' ? 'discover' : 'library'
   if (next !== view) {
     if (next !== 'discover') cancelDiscoveryRequest()
+    if (next === 'library') continuingIds = []
     route(); rerender('.page-title')
   }
 })
 route()
 setLocale(readGuestLocale())
 render()
+void refreshGuestLibrary()
 if (sync.configured) {
   let authRevision = 0
   sync.onChange((next, event) => {

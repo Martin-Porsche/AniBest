@@ -218,7 +218,23 @@
 
 }
 
-.discover-undo { display: flex; justify-content: start; }
+.discover-undo {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-inline-size: 0;
+  color: var(--discover-muted);
+}
+.discover-undo p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-inline-size: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.discover-undo button { flex: 0 0 auto; }
 
 .discover-undo [data-action="undo-discovery"] {
   min-block-size: 44px;

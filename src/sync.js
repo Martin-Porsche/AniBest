@@ -1,7 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import { normalizeCatalogAnime, normalizeWatchedEpisodes } from "./domain.js";
+import { normalizeCatalogAnime } from "./domain.js";
 import { normalizeLocale, tr } from "./i18n.js";
 import { normalizePrivateBio, normalizePrivateAvatar } from "./profile-data.js";
+import { editStampColumns, makeWatchlistTransport, missingEditStamps } from "./watchlist-transport.js";
 
 function publicApiKey(key) {
   if (/^sb_publishable_[A-Za-z0-9_-]{16,}$/.test(key)) return true;
@@ -53,7 +54,9 @@ const table = "watchlist";
 const legacyColumns = "anime_id,status,rating,note";
 const snapshotColumns = legacyColumns + ",anime";
 const progressColumn = "watched_episodes";
-const progressRpc = "increment_watch_progress";
+const watchlist = makeWatchlistTransport({
+  endpoint, apiKey: configuredKey, getSession: () => requireClient().auth.getSession(),
+});
 const pageSize = 500;
 
 const profileColumns = "user_id,bio,avatar_jpeg";
@@ -158,10 +161,6 @@ function missingProgressColumn(error) {
   return ["42703", "PGRST204"].includes(error?.code) && /\bwatched_episodes\b/i.test(error?.message ?? "");
 }
 
-function progressMigrationNeeded() {
-  return Object.assign(new Error(tr("Ukládání postupu vyžaduje aktualizaci databáze.", "Saving episode progress requires a database update.")), { code: "PROGRESS_SCHEMA_REQUIRED" });
-}
-
 function discoveryRow(expectedUserId, entry) {
   const id = entry?.anime_id;
   if (typeof expectedUserId !== "string" || !expectedUserId ||
@@ -191,7 +190,7 @@ function discoveryRequestFailed(code = "DISCOVERY_SAVE_FAILED") {
   );
 }
 
-async function discoveryMutation(expectedUserId, entry, undo) {
+async function discoveryMutation(expectedUserId, entry, undo, stamps = false) {
   const row = discoveryRow(expectedUserId, entry);
   const controller = new AbortController();
   let timer;
@@ -203,13 +202,13 @@ async function discoveryMutation(expectedUserId, entry, undo) {
   });
   try {
     // The SDK lookup cannot be interrupted, but its eventual result cannot start a late mutation.
-    return await Promise.race([fetchDiscoveryMutation(row, undo, controller.signal), deadline]);
+    return await Promise.race([fetchDiscoveryMutation(row, undo, controller.signal, stamps, entry), deadline]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchDiscoveryMutation(row, undo, signal) {
+async function fetchDiscoveryMutation(row, undo, signal, stamps, entry) {
   const { data: current, error } = await requireClient().auth.getSession();
   if (signal.aborted || error) throw discoveryRequestFailed();
   const session = current?.session;
@@ -218,7 +217,7 @@ async function fetchDiscoveryMutation(row, undo, signal) {
   }
   // Capture the same account's token, even if the SDK session switches before transport starts.
   const url = new URL("rest/v1/" + table, endpoint.endsWith("/") ? endpoint : endpoint + "/");
-  url.searchParams.set("select", "user_id,anime_id");
+  url.searchParams.set("select", "user_id,anime_id" + (stamps ? "," + editStampColumns : ""));
   const headers = { apikey: configuredKey, Authorization: "Bearer " + session.access_token };
   const options = {
     method: undo ? "DELETE" : "POST", cache: "no-store", credentials: "omit", redirect: "error",
@@ -231,6 +230,8 @@ async function fetchDiscoveryMutation(row, undo, signal) {
     url.searchParams.set("status", "eq.planned");
     url.searchParams.set("rating", "is.null");
     url.searchParams.set("note", "eq.");
+    if (entry.entry_instance) url.searchParams.set("entry_instance", "eq." + entry.entry_instance);
+    if (entry.entry_revision) url.searchParams.set("entry_revision", "eq." + entry.entry_revision);
     url.searchParams.set("watched_episodes", "is.null");
     url.searchParams.set("anime", row.anime ? "eq." + JSON.stringify(row.anime) : "is.null");
     headers.Prefer = "return=representation";
@@ -249,7 +250,7 @@ async function fetchDiscoveryMutation(row, undo, signal) {
     throw discoveryRequestFailed();
   }
   if (!response.ok) {
-    if (missingProgressColumn(payload) || missingSnapshotColumn(payload)) {
+    if (missingProgressColumn(payload) || missingSnapshotColumn(payload) || missingEditStamps(payload)) {
       throw discoveryRequestFailed("DISCOVERY_SCHEMA_REQUIRED");
     }
     throw discoveryRequestFailed();
@@ -259,7 +260,7 @@ async function fetchDiscoveryMutation(row, undo, signal) {
   if (payload.length !== 1 || payload[0]?.user_id !== row.user_id || payload[0]?.anime_id !== row.anime_id) {
     throw discoveryRequestFailed();
   }
-  return true;
+  return stamps ? payload[0] : true;
 }
 
 async function loadEntries(sdk, userId, columns) {
@@ -369,8 +370,9 @@ export const sync = {
     const sdk = requireClient();
     let hasSnapshot = true;
     let hasProgress = true;
+    let hasEditStamps = true;
     for (;;) {
-      const columns = (hasSnapshot ? snapshotColumns : legacyColumns) + (hasProgress ? "," + progressColumn : "");
+      const columns = (hasSnapshot ? snapshotColumns : legacyColumns) + (hasProgress ? "," + progressColumn : "") + (hasEditStamps ? "," + editStampColumns : "");
       try {
         const entries = await loadEntries(sdk, userId, columns);
         return hasProgress ? entries : entries.map((entry) => ({ ...entry, watched_episodes: null }));
@@ -378,82 +380,23 @@ export const sync = {
         // Retry only for the two optional columns when reading an older deployment.
         if (hasProgress && missingProgressColumn(error)) hasProgress = false;
         else if (hasSnapshot && missingSnapshotColumn(error)) hasSnapshot = false;
+        else if (hasEditStamps && missingEditStamps(error)) hasEditStamps = false;
         else throw error;
       }
     }
   },
 
-  async save(userId, entry) {
-    const sdk = requireClient();
-    const anime = normalizeCatalogAnime(entry.anime);
-    const changes = {
-      status: entry.status,
-      rating: entry.rating ?? null,
-      note: entry.note ?? "",
-    };
-    // A metadata-only edit must not resend progress last seen on this device.
-    if (Object.hasOwn(entry, progressColumn) && entry.watched_episodes !== undefined) {
-      changes.watched_episodes = normalizeWatchedEpisodes(entry.watched_episodes);
-    }
-    if (entry.anime_id.startsWith("kitsu-") && anime?.id !== entry.anime_id) {
-      // A metadata-less edit may keep an existing snapshot, but must not create an orphan.
-      const { data, error } = await sdk.from(table).update(changes)
-        .eq("user_id", userId)
-        .eq("anime_id", entry.anime_id)
-        .select("anime_id")
-        .maybeSingle();
-      if (Object.hasOwn(changes, progressColumn) && missingProgressColumn(error)) throw progressMigrationNeeded();
-      if (error) throw error;
-      if (!data) throw new Error("Tenhle titul nejdřív načti v katalogu, aby se uložil i jeho název a obal.");
-      return;
-    }
-    const row = { user_id: userId, anime_id: entry.anime_id, ...changes };
-    if (anime?.id === entry.anime_id) row.anime = anime;
-    const { error } = await sdk.from(table).upsert(row, {
-      onConflict: "user_id,anime_id",
-      defaultToNull: false,
-    });
-    if (Object.hasOwn(changes, progressColumn) && missingProgressColumn(error)) throw progressMigrationNeeded();
-    if (row.anime && missingSnapshotColumn(error)) {
-      throw new Error("Ukládání titulů z katalogu vyžaduje aktualizaci databáze.");
-    }
-    if (error) throw error;
-  },
+  createEntry: watchlist.create,
+  editEntry: watchlist.edit,
+  removeEntry: watchlist.remove,
+  incrementProgress: watchlist.increment,
 
-
-  async saveDiscovery(userId, entry) {
-    return discoveryMutation(userId, entry, false);
+  async saveDiscovery(userId, entry, { stamps = false } = {}) {
+    return discoveryMutation(userId, entry, false, stamps);
   },
 
   async undoDiscoverySave(userId, entry) {
     return discoveryMutation(userId, entry, true);
   },
 
-  async incrementProgress(userId, animeId, maxEpisodes = null) {
-    if (typeof userId !== "string" || !userId || typeof animeId !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(animeId) ||
-        (maxEpisodes !== null && (!Number.isInteger(maxEpisodes) || maxEpisodes < 1 || maxEpisodes > 9999))) {
-      throw new TypeError(tr("Neplatné anime nebo počet epizod.", "Invalid anime or episode limit."));
-    }
-    const { data, error } = await requireClient().rpc(progressRpc, {
-      p_expected_user_id: userId,
-      p_anime_id: animeId,
-      p_max_episodes: maxEpisodes,
-    });
-    if (missingProgressColumn(error) ||
-        (["42883", "PGRST202"].includes(error?.code) && /\bincrement_watch_progress\b/i.test(error?.message ?? ""))) {
-      throw progressMigrationNeeded();
-    }
-    if (error) throw error;
-    if (!Number.isInteger(data) || data < 0 || data > 9999) {
-      throw new Error(tr("Uložený postup se nepodařilo ověřit.", "Could not verify the saved episode progress."));
-    }
-    return data;
-  },
-
-  async remove(userId, animeId) {
-    const { error } = await requireClient().from(table).delete()
-      .eq("user_id", userId)
-      .eq("anime_id", animeId);
-    if (error) throw error;
-  },
 };

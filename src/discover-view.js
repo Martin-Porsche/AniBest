@@ -13,6 +13,13 @@ function episodeText(episodes) {
   return new Intl.NumberFormat(currentLocale).format(episodes) + ' ' + unit
 }
 
+export function describeDiscoveryAction(decision) {
+  const title = decision?.anime?.title
+  if (typeof title !== 'string' || !title) return ''
+  return decision.action === 'save' ? tr('Uloženo „' + title + '“', 'Saved “' + title + '”') :
+    decision.action === 'skip' ? tr('Přeskočeno „' + title + '“', 'Skipped “' + title + '”') : ''
+}
+
 export function renderDiscover({ available, loading, remoteReady, isSignedIn, skippedCount, catalogStatus,
   useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction, loadingNext }) {
   const anime = available[0]
@@ -30,9 +37,10 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
   )
   const panel = renderCatalogFilters(filters, 'discover', { open: filtersOpen })
   const genres = renderDiscoverGenres(filters?.genre)
-  const undo = lastAction && !loading && (!isSignedIn || remoteReady)
-    ? h('<div class="discover-undo"><button class="button button-ghost" type="button" data-action="undo-discovery">$0</button></div>',
-      lastAction === 'save' ? tr('Vrátit poslední uložení', 'Undo last save') : tr('Vrátit poslední přeskočení', 'Undo last skip')) : ''
+  const lastResult = describeDiscoveryAction(lastAction)
+  const undo = lastResult && !loading && (!isSignedIn || remoteReady)
+    ? h('<div class="discover-undo"><p id="discover-last-action" title="$0">$0</p><button class="button button-ghost" type="button" data-action="undo-discovery" aria-describedby="discover-last-action">$1</button></div>',
+      safe(lastResult), tr('Vrátit', 'Undo')) : ''
   const view = (body, inlineUndo = false) => h('<section class="discover-view">$0$1$2$3$4</section>', intro, genres, panel, body, inlineUndo ? '' : undo)
 
   if (loading) return view(h('<div class="empty-state"><p role="status">$0</p></div>', tr('Načítám knihovnu.', 'Loading your library.')))

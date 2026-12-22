@@ -1,0 +1,42 @@
+const { PGlite } = await import(process.env.ANIBEST_PGLITE_MODULE || '@electric-sql/pglite')
+import {readFile,readdir} from 'node:fs/promises';import assert from 'node:assert/strict'
+const db = new PGlite();
+const A='00000000-0000-4000-8000-000000000001', B='00000000-0000-4000-8000-000000000002', X='00000000-0000-4000-8000-000000000005', Y='00000000-0000-4000-8000-000000000006', Z='00000000-0000-4000-8000-000000000007';
+const id='kitsu-600100', now=new Date().toISOString();
+await db.exec(`create role anon; create role authenticated; create role service_role;
+ create schema auth; create table auth.users(id uuid primary key);
+ create function auth.uid() returns uuid language sql stable as $f$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$f$;
+ grant usage on schema auth to authenticated,anon;`);
+await db.query('insert into auth.users values($1),($2)',[A,B]);
+for(const f of (await readdir('supabase/migrations')).filter(f=>f.endsWith('.sql')).sort())await db.exec(await readFile('supabase/migrations/'+f,'utf8'));
+const role=async(u)=>{await db.exec('reset role; set role authenticated;');await db.query("select set_config('request.jwt.claim.sub',$1,false)",[u]);}
+const query=async(q,p=[]) => (await db.query(q,p)).rows;
+const state=async()=> (await query('select * from public.watchlist where anime_id=$1',[id]))[0];
+const add=async(u,n)=>query("insert into public.watchlist(user_id,anime_id,status,watched_episodes) values($1,$2,'watching',$3)",[u,id,n]);
+const inc=async(u,i,op,time=now,max=12)=>(await query('select public.increment_watch_progress_once($1,$2,$3,$4,$5,$6) as result',[u,id,i,op,time,max]))[0].result;
+await role(A); await add(A,3); const first=await state();
+await query("update public.watchlist set note='sample',entry_instance=$1,entry_revision=$1 where anime_id=$2",[X,id]);
+const changed=await state(); assert.equal(changed.entry_instance,first.entry_instance);assert.notEqual(changed.entry_revision,first.entry_revision);
+assert.equal((await query("update public.watchlist set rating=9 where user_id=$1 and anime_id=$2 and entry_instance=$3 and entry_revision=$4 returning rating",[A,id,first.entry_instance,first.entry_revision])).length,0);
+assert.equal((await query("update public.watchlist set rating=9 where user_id=$1 and anime_id=$2 and entry_instance=$3 and entry_revision=$4 returning rating",[A,id,changed.entry_instance,changed.entry_revision]))[0].rating,9);
+assert.equal((await inc(A, first.entry_instance, X)).count,4);
+assert.equal((await inc(A, first.entry_instance, Y)).count,5);
+const repeated=await inc(A,first.entry_instance,X); assert.equal(repeated.count,4); assert.equal(repeated.current.watched_episodes,5);
+await assert.rejects(inc(A,first.entry_instance,X,now,11),{code:'22023'});
+await assert.rejects(inc(A,first.entry_instance,Z,new Date(Date.now()-8*86400000).toISOString()),{code:'22023'});
+assert.equal((await query("select public.increment_watch_progress($1,$2,12) as result",[A,id]))[0].result,6);
+assert.equal((await query('select * from public.watch_progress_receipts')).length,2);
+await role(B);await add(B,9);assert.equal((await state()).watched_episodes,9);
+assert.equal((await query('select * from public.watch_progress_receipts')).length,0);
+await assert.rejects(inc(A,first.entry_instance,Z),{code:'42501'});
+assert.equal((await query("update public.watchlist set note='blocked' where user_id=$1 returning *",[A])).length,0);
+await assert.rejects(query("insert into public.watch_progress_receipts(user_id,operation_id,anime_id,entry_instance,requested_at,max_episodes) values($1,$2,$3,$4,$5,12)",[B,X,id,first.entry_instance,now]),{code:'42501'});
+await role(A); await query('delete from public.watchlist where anime_id=$1',[id]); await add(A,2);
+const replacement=await state(); assert.notEqual(replacement.entry_instance,first.entry_instance);
+assert.equal((await query("update public.watchlist set note='stale' where user_id=$1 and anime_id=$2 and entry_instance=$3 returning *",[A,id,first.entry_instance])).length,0);
+await assert.rejects(inc(A,first.entry_instance,Z),{code:'P0002'});
+assert.equal((await inc(A,first.entry_instance,X)).current.watched_episodes,2);
+assert.equal((await state()).watched_episodes,2);
+await db.exec("reset role; set role anon;");
+await assert.rejects(query('select * from public.watch_progress_receipts'),{code:'42501'});
+await db.close();console.log('PGlite PASS: stamps, stale CAS, owner isolation, unique retry receipts, replay current state, expiry, replacement row, legacy RPC and denied anonymous/table write.');

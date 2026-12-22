@@ -75,7 +75,7 @@ test('expanding details exposes the complete escaped title and synopsis below th
 test('loading more preserves stage and action hooks without offering a fake swipe target', (t) => {
   setLocale('en')
   t.after(() => setLocale('en'))
-  const loadingMore = render({ available: [], catalogStatus: 'loading', loadingNext: true, lastAction: 'skip' })
+  const loadingMore = render({ available: [], catalogStatus: 'loading', loadingNext: true, lastAction: { action: 'skip', anime: short } })
   assert.deepEqual(stageHooks(loadingMore), stageHooks(render()))
   assert.match(loadingMore, /class="discover-stage" aria-hidden="true"/)
   assert.equal((loadingMore.match(/<button[^>]*type="button" disabled/g) ?? []).length, 2)
@@ -83,7 +83,7 @@ test('loading more preserves stage and action hooks without offering a fake swip
   assert.match(loadingMore, /class="discover-description">Loading more titles\./)
   assert.doesNotMatch(loadingMore, /role="status"/)
   assert.equal((loadingMore.match(/data-action="undo-discovery"/g) ?? []).length, 1)
-  assert.match(loadingMore, /Undo last skip/)
+  assert.match(loadingMore, /Skipped “A short title”/)
   const noResults = render({ available: [], hasMore: false, catalogStatus: 'ready', loadingNext: false })
   assert.doesNotMatch(noResults, /discover-card-loading/)
   assert.match(noResults, /No more anime to discover/)
@@ -91,7 +91,7 @@ test('loading more preserves stage and action hooks without offering a fake swip
 
 test('Czech and English keep the same action hooks and a localized fallback description', (t) => {
   t.after(() => setLocale('en'))
-  const inputs = { available: [{ ...short, description: '' }], lastAction: 'save' }
+  const inputs = { available: [{ ...short, description: '' }], lastAction: { action: 'save', anime: short } }
   setLocale('en')
   const en = render(inputs)
   setLocale('cs')
@@ -100,8 +100,8 @@ test('Czech and English keep the same action hooks and a localized fallback desc
   assert.equal((cs.match(/data-action="undo-discovery"/g) ?? []).length, 1)
   assert.match(cs, /Podrobnosti o anime/)
   assert.match(cs, /Popis nen\u00ed k dispozici\./)
-  assert.match(cs, /Vr\u00e1tit posledn\u00ed ulo\u017een\u00ed/)
-  assert.match(en, /Undo last save/)
+  assert.match(cs, /Uloženo „A short title“/)
+  assert.match(en, /Saved “A short title”/)
 })
 
 test('Discover decisions describe the current title, but loading buttons have no stale title reference', (t) => {
@@ -132,4 +132,17 @@ test('Discover decisions describe the current title, but loading buttons have no
     assert.doesNotMatch(button, /aria-describedby=/)
   }
   assert.doesNotMatch(held, /id="discover-title"/)
+})
+
+test('the only swipe feedback describes the exact latest Undo target, never the current card or a prior result', (t) => {
+  setLocale('en')
+  t.after(() => setLocale('en'))
+  const saved = render({ lastAction: { action: 'save', anime: short } })
+  const skipped = render({ available: [short], lastAction: { action: 'skip', anime: long } })
+  assert.match(saved, /Saved “A short title”/)
+  assert.doesNotMatch(skipped, /Saved “A short title”/)
+  assert.ok(skipped.includes('Skipped “' + safe(long.title) + '”'))
+  assert.match(skipped, /data-action="undo-discovery" aria-describedby="discover-last-action">Undo/)
+  assert.equal((skipped.match(/id="discover-last-action"/g) ?? []).length, 1)
+  assert.doesNotMatch(render(), /discover-last-action|data-action="undo-discovery"/)
 })
