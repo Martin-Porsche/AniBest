@@ -85,14 +85,14 @@ const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 
 const newDiscoverySeed = () => (Math.random() * 0x100000000) >>> 0
 const discovery = {
   seed: newDiscoverySeed(), pool: undefined,
-  related: new Map(), seriesMetadata: new Map(),
+  related: new Map(), seriesMetadata: new Map(), preview: null, revoked: new Set(),
   status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
   filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '', genreScroll: 0,
 }
 const discoveryFirstPages = createDiscoverPageCache({
-  fetchFirst: (filters, { signal }) => filters.sort === 'recommended'
-    ? loadRecommendationPool(undefined, { signal, filters })
-    : discoverAnime(1, { signal, filters }),
+  fetchFirst: (filters, { signal, onPreview }) => filters.sort === 'recommended'
+    ? loadRecommendationPool(undefined, { signal, filters, onPreview })
+    : discoverAnime(1, { signal, filters, onPreview }),
 })
 let discoveryWarmHint
 const editorRequests = new WeakMap()
@@ -168,7 +168,12 @@ function cover(anime) {
 const recommendationLookup = (id) => catalogCache.get(id) || demoById.get(id)
 const recommendDiscovery = () => discovery.filters.sort === 'recommended'
 function currentDiscoveryDeck() {
-  const eligible = filterSeriesOrder(discovery.items, entries, skipped.keys(), [...discovery.related.values()], [...discovery.seriesMetadata.values()])
+  const publicRows = discovery.preview
+  const eligible = filterSeriesOrder(
+    publicRows?.items ?? discovery.items, entries, skipped.keys(),
+    publicRows?.related ?? [...discovery.related.values()],
+    publicRows?.seriesMetadata ?? [...discovery.seriesMetadata.values()],
+  ).filter(anime => !discovery.revoked.has(anime.id))
   const useDemo = discovery.status === 'error' && !hasCatalogFilters(discovery.filters, defaultDiscoveryFilters) && !eligible.length
   const candidates = useDemo ? filterDiscovery(catalog, entries, skipped.keys()) : eligible
   const recommendation = recommendDiscovery()
@@ -222,16 +227,44 @@ function cancelDiscoveryRequest() {
   discovery.controller.abort()
   discovery.controller = null
   discovery.pendingAction = ''
+  discovery.preview = null
   discovery.status = discovery.page ? 'ready' : 'idle'
 }
+function recordDiscoveryRevocations(result) {
+  if (!Array.isArray(result.revokedIds)) return
+  for (const id of result.revokedIds) {
+    if (typeof id === 'string' && /^kitsu-[1-9][0-9]{0,15}$/.test(id)) discovery.revoked.add(id)
+  }
+}
+function acceptDiscoveryPreview(snapshot) {
+  recordDiscoveryRevocations(snapshot)
+  const safeRows = list => (Array.isArray(list) ? list : []).flatMap(item => {
+    try {
+      const anime = normalizeCatalogAnime(item)
+      return anime && !discovery.revoked.has(anime.id) ? [{ ...item, ...anime }] : []
+    } catch { return [] }
+  })
+  discovery.preview = {
+    items: safeRows(snapshot.items), related: safeRows(snapshot.related),
+    seriesMetadata: Array.isArray(snapshot.seriesMetadata)
+      ? snapshot.seriesMetadata.filter(item => !discovery.revoked.has(item?.id)) : [],
+  }
+}
 function acceptDiscoveryPage(result, page, recommended) {
-  const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
-  for (const anime of rememberDiscoverySeries(result.items)) combined.set(anime.id, mergeSeriesRecord(combined.get(anime.id), anime))
-  for (const anime of rememberDiscoverySeries(result.related ?? [])) {
+  discovery.preview = null
+  recordDiscoveryRevocations(result)
+  const allowed = anime => !discovery.revoked.has(anime?.id)
+  const combined = new Map(discovery.items.filter(allowed).map(anime => [anime.id, anime]))
+  for (const id of discovery.revoked) {
+    discovery.related.delete(id)
+    discovery.seriesMetadata.delete(id)
+  }
+  for (const anime of rememberDiscoverySeries(result.items.filter(allowed))) combined.set(anime.id, mergeSeriesRecord(combined.get(anime.id), anime))
+  for (const anime of rememberDiscoverySeries((result.related ?? []).filter(allowed))) {
     discovery.related.set(anime.id, mergeSeriesRecord(discovery.related.get(anime.id), anime))
   }
   for (const meta of result.seriesMetadata ?? []) {
-    if (typeof meta?.id !== 'string' || !/^kitsu-[1-9][0-9]{0,15}$/.test(meta.id)) continue
+    if (!allowed(meta) || typeof meta?.id !== 'string' || !/^kitsu-[1-9][0-9]{0,15}$/.test(meta.id)) continue
     discovery.seriesMetadata.set(meta.id, mergeSeriesRecord(discovery.seriesMetadata.get(meta.id), meta))
   }
   discovery.items = [...combined.values()]
@@ -276,15 +309,34 @@ async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false 
   catalogView(focus)
   if (!lastDiscoveryAction) catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
   let recoverDeferred = false
+  let continueAfterPreview = false
+  let announcedPreview = ''
+  const active = () => discovery.controller === controller && !controller.signal.aborted && view === 'discover'
+  function onPreview(snapshot) {
+    if (!active()) return
+    const previouslyShown = document.querySelector('.discover-card[data-anime-id]')?.dataset.animeId
+    acceptDiscoveryPreview(snapshot)
+    const next = available()[0]?.id
+    if (previouslyShown === next) return
+    if (previouslyShown) discovery.displayedId = ''
+    catalogView()
+    if (!lastDiscoveryAction && next) {
+      announcedPreview = next
+      catalogFeedback(tr('Titul je připravený.', 'An anime is ready.'))
+    }
+  }
   try {
     const options = { signal: controller.signal, filters, ...(recentOnly ? { recentOnly: true } : {}) }
-    const result = firstPage ? await discoveryFirstPages.load(filters, { signal: controller.signal, useCache })
+    const result = firstPage ? await discoveryFirstPages.load(filters, { signal: controller.signal, useCache, onPreview })
       : recommended ? await loadRecommendationPool(discovery.pool, options) : await discoverAnime(page, options)
-    if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
+    if (!active()) return
+    const actedDuringPreview = Boolean(discovery.preview && lastDiscoveryAction)
     acceptDiscoveryPage(result, page, recommended)
     recoverDeferred = needsDeferredRecent(result, page)
+    continueAfterPreview = firstPage && actedDuringPreview && discovery.hasMore && !available().length
   } catch {
-    if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
+    if (!active()) return
+    discovery.preview = null
     discovery.status = 'error'
   } finally {
     if (discovery.controller === controller) {
@@ -293,10 +345,13 @@ async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false 
       if (recoverDeferred) {
         // Only the first deferred batch can continue automatically, using the retained cursor.
         void loadDiscoveryPage('', '', { recentOnly: true })
+      } else if (continueAfterPreview) {
+        void loadDiscoveryPage('')
       } else {
         const currentCard = document.querySelector('.discover-card')?.dataset.animeId
-        if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
-        announceDiscoveryPage()
+        const keepsCard = discovery.status === 'ready' && currentCard && available()[0]?.id === currentCard
+        if (!keepsCard) catalogView()
+        if (!keepsCard || announcedPreview !== currentCard) announceDiscoveryPage()
       }
     }
   }
@@ -331,6 +386,8 @@ function resetDiscoveryDeck() {
   discovery.items = []
   discovery.related.clear()
   discovery.seriesMetadata.clear()
+  discovery.preview = null
+  discovery.revoked.clear()
   discovery.pool = undefined
   discovery.page = 0
   discovery.hasMore = true
@@ -342,6 +399,9 @@ function resetDiscoveryPage(filters, focus) {
   catalogFeedback('')
   show('')
   cancelDiscoveryWarm(filters)
+  if (discovery.page === 0 && discovery.preview && discovery.filters.age === filters.age && discovery.filters.sort === filters.sort) {
+    discoveryFirstPages.retainPreviewed(discovery.filters)
+  }
   cancelDiscoveryRequest()
   discovery.filters = filters
   resetDiscoveryDeck()
@@ -1411,7 +1471,7 @@ async function discoveryAction(action, id) {
   }
   const filters = discovery.filters
   const version = authVersion
-  const entry = normalizeEntry({ anime_id: anime.id, anime: savedAnime(anime.id), status: 'planned', rating: null, note: '' })
+  const entry = normalizeEntry({ anime_id: anime.id, anime: savedAnime(anime.id, anime), status: 'planned', rating: null, note: '' })
   try {
     if (!(await changeDiscoveryLibrary(entry))) {
       if (version !== authVersion) return

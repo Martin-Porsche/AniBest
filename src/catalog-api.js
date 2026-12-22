@@ -1,3 +1,5 @@
+import { filterSeriesOrder } from './series-order.js'
+
 const ENDPOINT = 'https://kitsu.app/api/edge/anime'
 const PAGE_SIZE = 12
 const MAX_PAGE = 1000
@@ -384,7 +386,60 @@ async function hydrateRelated(initial, filters, signal, add, register) {
   }
 }
 
-async function mapDiscovery(payload, filters, signal) {
+const proofTitle = (value) => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : ''
+const parentKey = (row) => JSON.stringify([...new Set(row.prerequisites ?? [])].sort())
+const verifiedRoot = (row) => row.seriesDataIncomplete === false &&
+  Array.isArray(row.prerequisites) && row.prerequisites.length === 0 && !(row.seasonHint > 1)
+
+// Only complete public roots may make a provisional card. A disagreement can revoke it,
+// even if an earlier lane was independently complete; unknown peer evidence withholds a preview.
+export function discoveryPreview(pages, seen = new Set()) {
+  const proofs = new Map()
+  const candidates = new Map()
+  for (const page of pages) {
+    for (const row of [...(page.items ?? []), ...(page.related ?? [])]) {
+      if (verifiedRoot(row) && !seen.has(row.id) && !candidates.has(row.id)) candidates.set(row.id, row)
+    }
+    for (const row of [...(page.items ?? []), ...(page.related ?? []), ...(page.seriesMetadata ?? []), ...(page.proof ?? [])]) {
+      if (typeof row?.id !== 'string') continue
+      if (!proofs.has(row.id)) proofs.set(row.id, [])
+      proofs.get(row.id).push(row)
+    }
+  }
+  const revokedIds = []
+  const uncertain = new Set()
+  for (const [id, rows] of proofs) {
+    const allowed = rows.filter(row => row.blocked !== true)
+    if (!allowed.length) continue
+    const complete = allowed.filter(row => row.seriesDataIncomplete === false)
+    const titles = new Set(allowed.map(row => proofTitle(row.title)).filter(Boolean))
+    const ratings = new Set(allowed.map(row => row.ageRating).filter(Boolean))
+    const laterHint = allowed.some(row => row.seasonHint > 1)
+    if (allowed.length !== rows.length || titles.size > 1 || ratings.size > 1 ||
+        new Set(complete.map(parentKey)).size > 1 ||
+        (complete.some(verifiedRoot) && (laterHint || allowed.some(row => row.prerequisites?.length)))) {
+      revokedIds.push(id)
+    } else if (allowed.some(row => row.seriesDataIncomplete === true)) {
+      uncertain.add(id)
+    }
+  }
+  const refused = new Set([...revokedIds, ...uncertain])
+  const roots = [...candidates.values()].filter(row => !refused.has(row.id))
+  const items = filterSeriesOrder(roots, [], [], [], [...proofs.values()].flat().filter(row => !refused.has(row.id)))
+  return { items, related: [], seriesMetadata: [], ...(revokedIds.length ? { revokedIds } : {}) }
+}
+
+function withoutRevokedDiscovery(page, revokedIds) {
+  if (!revokedIds?.length) return page
+  const refused = new Set(revokedIds)
+  const keep = ({ id }) => !refused.has(id)
+  return {
+    items: page.items.filter(keep), related: page.related.filter(keep),
+    seriesMetadata: page.seriesMetadata.filter(keep), revokedIds,
+  }
+}
+
+async function mapDiscovery(payload, filters, signal, onPreview) {
   const data = payload.data.slice(0, PAGE_SIZE)
   const included = boundedDiscoveryIncluded(payload)
   const categories = categoryIndex(included)
@@ -420,25 +475,66 @@ async function mapDiscovery(payload, filters, signal) {
     add(entry)
     if (entry.canHydrate && !entry.item) pending.push(entry.metadata)
   }
-  const complete = await hydrateRelated(pending, filters, signal, add, register)
-
-  // A prequel linkage may initially omit its target entirely. Re-evaluate the exact typed edge
-  // once the bounded public lookup has confirmed what that target actually is.
-  const seriesMetadataRows = []
-  const items = source.map((item) => {
-    const metadata = seriesMetadata(index.anime.get(item.id.slice(6)), index, new Set())
-    seriesMetadataRows.push(metadata)
-    return rowWithSeries(item, metadata)
-  })
-  const related = []
-  for (const key of trackedParents) {
-    const id = key.slice(6)
-    const entry = relatedSeries(id, index, filters, categoriesByAnime.get(id) ?? categories, true)
-    seriesMetadataRows.push(entry.metadata)
-    if (entry.item) related.push(entry.item)
+  const snapshot = () => {
+    // Re-evaluate the exact typed edges after the bounded lookup fills omitted predecessors.
+    const seriesMetadataRows = []
+    const items = source.map((item) => {
+      const metadata = seriesMetadata(index.anime.get(item.id.slice(6)), index, new Set())
+      seriesMetadataRows.push(metadata)
+      return rowWithSeries(item, metadata)
+    })
+    const related = []
+    for (const key of trackedParents) {
+      const id = key.slice(6)
+      const entry = relatedSeries(id, index, filters, categoriesByAnime.get(id) ?? categories, true)
+      seriesMetadataRows.push(entry.metadata)
+      if (entry.item) related.push(entry.item)
+    }
+    return { items, related, seriesMetadata: seriesMetadataRows }
   }
+  const revoked = new Set()
+  const publish = (result) => {
+    ensureActive(signal)
+    const observe = (resource, tagIndex) => {
+      if (resource?.type !== 'anime' || !validAnimeId(resource.id)) return []
+      const id = 'kitsu-' + resource.id
+      // Recent's released-only sort is not a content gate. Never forward a denied title or poster.
+      if (explicitDiscoveryGateFailure(resource, filters, tagIndex)) return [{ id, blocked: true }]
+      const [row] = mapAnime([resource], { ...filters, sort: 'popular' }, tagIndex, true)
+      return row ? [rowWithSeries(row, seriesMetadata(resource, index, new Set()))]
+        : [{ id, seriesDataIncomplete: true }]
+    }
+    const proof = [
+      ...data.flatMap(resource => observe(resource, categories)),
+      ...[...trackedParents].flatMap(key => {
+        const id = key.slice(6)
+        return observe(index.anime.get(id), categoriesByAnime.get(id) ?? categories)
+      }),
+    ]
+    const evidence = { ...result, proof }
+    const preview = discoveryPreview([evidence])
+    for (const id of preview.revokedIds ?? []) revoked.add(id)
+    const safePreview = withoutRevokedDiscovery(preview, [...revoked])
+    onPreview(safePreview, evidence)
+    ensureActive(signal)
+    return withoutRevokedDiscovery(result, [...revoked])
+  }
+  if (onPreview && pending.length) publish(snapshot())
+  const complete = await hydrateRelated(pending, filters, signal, add, register)
+  const result = snapshot()
   // An optional outage must not poison a first-page cache after the provider recovers.
-  return { items, related, seriesMetadata: seriesMetadataRows, ...(complete ? {} : { cacheable: false }) }
+  return { ...(onPreview ? publish(result) : result), ...(complete ? {} : { cacheable: false }) }
+}
+
+function explicitDiscoveryGateFailure(resource, filters, categories) {
+  const age = resource.attributes?.ageRating
+  if (resource.attributes?.nsfw === true || (typeof age === 'string' && age &&
+      (!ALLOWED_AGE_RATINGS.has(age) || (filters.age !== 'all' && filters.age !== age)))) return true
+  const links = resource.relationships?.categories?.data
+  if (!Array.isArray(links)) return false
+  const tags = links.map(link => link?.type === 'categories' ? categories.get(link.id)?.slug : null)
+  return tags.some(tag => EXCLUDED_CATEGORIES.has(tag)) ||
+    (tags.every(tag => typeof tag === 'string' && tag) && selectedCategories(filters.genre).some(tag => !tags.includes(tag)))
 }
 
 function publicAnime(attributes) {
@@ -506,7 +602,7 @@ export async function searchAnime(query, { signal, filters } = {}) {
   return mapAnime(payload.data, selection, categoryIndex(boundedIncluded(payload)))
 }
 
-export async function discoverAnime(page = 1, { signal, filters } = {}) {
+export async function discoverAnime(page = 1, { signal, filters, onPreview } = {}) {
   ensureActive(signal)
   if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) return { items: [], related: [], seriesMetadata: [], hasMore: false }
   const offset = (page - 1) * PAGE_SIZE
@@ -516,5 +612,6 @@ export async function discoverAnime(page = 1, { signal, filters } = {}) {
   const hasMore = page < MAX_PAGE && payload.data.length > 0 && (
     Number.isSafeInteger(count) ? offset + payload.data.length < count : Boolean(payload.links?.next)
   )
-  return { ...await mapDiscovery(payload, selection, signal), hasMore }
+  const publish = page === 1 && typeof onPreview === 'function' ? onPreview : undefined
+  return { ...await mapDiscovery(payload, selection, signal, publish), hasMore }
 }

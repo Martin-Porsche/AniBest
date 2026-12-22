@@ -1,4 +1,4 @@
-import { catalogFilters, discoverAnime } from './catalog-api.js'
+import { catalogFilters, discoverAnime, discoveryPreview } from './catalog-api.js'
 import { filterSeriesOrder } from './series-order.js'
 
 const sorts = ['popular', 'recent']
@@ -25,7 +25,7 @@ function abortable(task, signal) {
 
 const unseen = (item, seen) => typeof item?.id === 'string' && item.id !== '' && !seen.has(item.id)
 
-async function settlePages(requested, feeds, { signal, genre, age, fetchPage, seen, firstBatch }) {
+async function settlePages(requested, feeds, { signal, genre, age, fetchPage, seen, firstBatch, reportPreview }) {
   const recent = requested.includes('recent') ? new AbortController() : null
   const cancelRecent = () => recent?.abort(abortReason(signal))
   let recentPending = Boolean(recent)
@@ -33,18 +33,22 @@ async function settlePages(requested, feeds, { signal, genre, age, fetchPage, se
   if (recent && signal) signal.addEventListener('abort', cancelRecent, { once: true })
   try {
     const pages = requested.map(async (sort) => {
+      const preview = reportPreview ? { onPreview: (value, evidence) => reportPreview(sort, evidence ?? value) } : {}
       if (sort === 'recent') {
         try {
-          const task = fetchPage(feeds.recent.page, { signal: recent.signal, filters: { genre, age, sort } })
-          return await abortable(task, recent.signal)
+          const task = fetchPage(feeds.recent.page, { signal: recent.signal, filters: { genre, age, sort }, ...preview })
+          const result = await abortable(task, recent.signal)
+          reportPreview?.(sort, result, true)
+          return result
         } finally {
           recentPending = false
           clearTimeout(timer)
         }
       }
-      const result = await fetchPage(feeds.popular.page, { signal, filters: { genre, age, sort } })
+      const result = await fetchPage(feeds.popular.page, { signal, filters: { genre, age, sort }, ...preview })
+      reportPreview?.(sort, result, true)
       // A raw popular result isn't necessarily displayable (for example an unresolved sequel).
-      if (recentPending && !signal?.aborted) {
+      if (recentPending && !signal?.aborted && !reportPreview) {
         const eligible = filterSeriesOrder(result.items, [], [], result.related, result.seriesMetadata)
         if (eligible.some((item) => unseen(item, seen))) {
           timer = setTimeout(() => recent.abort(recentDeferred), firstBatch ? firstRecentGraceMs : recentGraceMs)
@@ -116,7 +120,7 @@ function addSidecar(target, entries) {
   }
 }
 
-export async function loadRecommendationPool(state, { signal, filters, recentOnly = false, fetchPage = discoverAnime } = {}) {
+export async function loadRecommendationPool(state, { signal, filters, recentOnly = false, fetchPage = discoverAnime, onPreview } = {}) {
   if (signal?.aborted) throw abortReason(signal)
   // Only public catalog filters leave this module, never library or recommendation signals.
   const genre = catalogFilters.genre.includes(filters?.genre) ? filters.genre : 'all'
@@ -139,7 +143,24 @@ export async function loadRecommendationPool(state, { signal, filters, recentOnl
   const healthy = remaining.filter((sort) => state.feeds[sort].failures < maxFeedFailures)
   // Let a parked lane resume on its original page once no healthier lane has results left.
   let requested = healthy.length ? healthy : remaining
-  const options = { signal, genre, age, fetchPage, seen: state.seen, firstBatch }
+  const previews = new Map()
+  let previous = ''
+  const revoked = new Set()
+  const reportPreview = firstBatch && typeof onPreview === 'function' ? (sort, page, settled = false) => {
+    if (signal?.aborted) return
+    const prior = previews.get(sort)
+    previews.set(sort, settled && prior?.proof ? { ...page, proof: prior.proof } : page)
+    const snapshot = discoveryPreview(sorts.map(lane => previews.get(lane)).filter(Boolean), state.seen)
+    for (const id of [...(page.revokedIds ?? []), ...(snapshot.revokedIds ?? [])]) revoked.add(id)
+    const revokedIds = [...revoked]
+    const items = snapshot.items.filter(({ id }) => !revoked.has(id))
+    const key = JSON.stringify([items.map(({ id }) => id), revokedIds])
+    if (key !== previous && (previous || items.length || revoked.size)) {
+      previous = key
+      onPreview({ ...snapshot, items, ...(revoked.size ? { revokedIds } : {}) })
+    }
+  } : undefined
+  const options = { signal, genre, age, fetchPage, seen: state.seen, firstBatch, reportPreview }
   let pages = await settlePages(requested, state.feeds, options)
   if (signal?.aborted) throw abortReason(signal)
   const failed = ({ status }) => status === 'rejected'
@@ -173,10 +194,13 @@ export async function loadRecommendationPool(state, { signal, filters, recentOnl
     }
   })
 
-  const seen = new Set(state.seen)
+  const keep = ({ id }) => !revoked.has(id)
+  if (revoked.size) for (const sort of sorts) lists[sort] = (lists[sort] ?? []).filter(keep)
+  const seen = new Set([...state.seen, ...revoked])
   const items = mixCandidates(lists, seen)
   return {
-    items, related: [...related.values()], seriesMetadata: [...seriesMetadata.values()],
+    items, related: [...related.values()].filter(keep), seriesMetadata: [...seriesMetadata.values()].filter(keep),
+    ...(revoked.size ? { revokedIds: [...revoked] } : {}),
     state: { genre, age, seen, feeds }, hasMore: sorts.some((sort) => feeds[sort].hasMore),
     ...(pages.some((result) => result.status === 'fulfilled' && result.value.cacheable === false) ? { cacheable: false } : {}),
     ...(pages.some((result) => result.status === 'rejected' && result.reason === recentDeferred) ? { deferredRecent: true } : {}),

@@ -580,3 +580,48 @@ test('discovery validates category linkage independently from the larger series 
   assert.deepEqual(themed.items.map(({ id }) => id), ['kitsu-11'])
   assert.equal(mock.mock.callCount(), 2)
 })
+
+
+test('first-page preview emits only confirmed roots while a verified predecessor is still loading', async (t) => {
+  const { firstPage, secondPage } = mhacatalog()
+  const standalone = (id, canonicalTitle, extra = {}) => {
+    const row = anime(id, { canonicalTitle, slug: 'fixture-' + id, subtype: 'TV', ...extra })
+    return { ...row, relationships: { ...row.relationships, mediaRelationships: { data: [] } } }
+  }
+  const ordinary = standalone('86001', 'Independent Title')
+  const noPriorProof = anime('86002', { canonicalTitle: 'Unknown Relations' })
+  const numberedPart = standalone('86003', 'Independent Story Part 2')
+  const disallowed = standalone('86004', 'Blocked Title', { nsfw: true })
+  let finishParent
+  const requests = []
+  t.mock.method(globalThis, 'fetch', (address) => {
+    const url = new URL(address)
+    requests.push(url.pathname)
+    if (url.pathname.endsWith('/11469')) return new Promise(resolve => { finishParent = resolve })
+    return Response.json({ ...secondPage, data: [ordinary, secondPage.data, noPriorProof, numberedPart, disallowed] })
+  })
+  const previews = []
+  let finished = false
+  const pending = discoverAnime(1, { onPreview(snapshot) { previews.push(snapshot) } }).then(result => (finished = true, result))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(finished, false)
+  assert.equal(typeof finishParent, 'function')
+  assert.deepEqual(previews.map(({ items }) => items.map(({ id }) => id)), [['kitsu-86001']])
+  finishParent(Response.json(firstPage))
+  const result = await pending
+  assert.ok(result.items.some(({ id }) => id === 'kitsu-12268'))
+  assert.ok(result.related.some(({ id }) => id === 'kitsu-11469'))
+  assert.equal(requests.length, 2)
+  assert.ok(previews.every(({ items }) => !items.some(({ id }) => ['kitsu-12268', 'kitsu-86002', 'kitsu-86003', 'kitsu-86004'].includes(id))))
+})
+
+test('preview-triggered cancellation rejects before an optional hydrated lookup can start', async (t) => {
+  const { secondPage } = mhacatalog()
+  const controller = new AbortController()
+  const fake = t.mock.method(globalThis, 'fetch', () => Response.json({ ...secondPage, data: [secondPage.data] }))
+  await assert.rejects(discoverAnime(1, {
+    signal: controller.signal,
+    onPreview() { controller.abort() },
+  }), { name: 'AbortError' })
+  assert.equal(fake.mock.callCount(), 1)
+})

@@ -455,3 +455,138 @@ test('one recent-only recovery never consumes the existing popular cursor or par
   assert.equal(next.hasMore, true)
   assert.equal(next.deferredRecent, undefined)
 })
+
+const previewRoot = (id, title = id) => ({ id, title, ageRating: 'PG', seasonHint: null, prerequisites: [], seriesDataIncomplete: false })
+const browserCatalogRow = (id, title, attributes = {}, relations = []) => ({
+  id: String(id), type: 'anime',
+  attributes: { canonicalTitle: title, ageRating: 'PG', nsfw: false, status: 'finished', subtype: 'TV', ...attributes },
+  relationships: { categories: { data: [] }, mediaRelationships: { data: relations.map(id => ({ type: 'mediaRelationships', id })) } },
+})
+
+test('progressive popular preview does not restart or shorten its already pending recent feed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const popular = previewRoot('p')
+  const recent = previewRoot('r')
+  const previews = []
+  const calls = []
+  let finish, recentSignal, complete = false
+  const pending = loadRecommendationPool(undefined, {
+    onPreview: value => previews.push(ids(value)),
+    fetchPage(cursor, { filters: { sort }, signal, onPreview }) {
+      calls.push([sort, cursor])
+      if (sort === 'popular') {
+        onPreview({ items: [popular] })
+        return { items: [popular], hasMore: false }
+      }
+      recentSignal = signal
+      return new Promise(resolve => { finish = resolve })
+    },
+  }).then(value => (complete = true, value))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(previews, [['p']])
+  t.mock.timers.tick(2500)
+  assert.equal(complete, false)
+  assert.equal(recentSignal.aborted, false)
+  finish({ items: [recent, popular], hasMore: true })
+  const result = await pending
+  assert.deepEqual(calls, [['popular', 1], ['recent', 1]])
+  assert.deepEqual(previews, [['p'], ['p', 'r']])
+  assert.deepEqual(ids(result), ['p', 'r'])
+  assert.deepEqual(result.state.feeds, {
+    popular: { page: 2, hasMore: false, failures: 0 }, recent: { page: 2, hasMore: true, failures: 0 },
+  })
+})
+
+test('a later resolved prequel on a shared title revokes its preview and excludes it from the final deck', async (t) => {
+  const root = browserCatalogRow(87001, 'Shared Title')
+  const later = browserCatalogRow(87001, 'Shared Title', {}, ['receipt'])
+  const parent = browserCatalogRow(87002, 'Earlier Title')
+  const edge = { id: 'receipt', type: 'mediaRelationships', attributes: { role: 'prequel' },
+    relationships: { destination: { data: { id: parent.id, type: 'anime' } } } }
+  let finishRecent
+  t.mock.method(globalThis, 'fetch', (address) => {
+    if (new URL(address).searchParams.get('sort') === '-startDate') {
+      return new Promise(resolve => { finishRecent = () => resolve(Response.json({ data: [later], included: [parent, edge] })) })
+    }
+    return Response.json({ data: [root], included: [] })
+  })
+  const snapshots = []
+  const pending = loadRecommendationPool(undefined, { onPreview: value => snapshots.push(value) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ids(snapshots[0]), ['kitsu-87001'])
+  finishRecent()
+  const result = await pending
+  assert.ok(snapshots.some(snapshot => snapshot.revokedIds?.includes('kitsu-87001') && !ids(snapshot).includes('kitsu-87001')))
+  assert.deepEqual(result.revokedIds, ['kitsu-87001'])
+  assert.ok(!ids(result).includes('kitsu-87001'))
+  assert.deepEqual(result.related.map(({ id }) => id), ['kitsu-87002'])
+})
+
+test('explicit denial on a shared linked parent emits empty revocation and cannot leak a denied card', async (t) => {
+  const root = browserCatalogRow(88001, 'Shared Title')
+  const laterParent = browserCatalogRow(88001, 'Denied Update', { nsfw: true })
+  const child = browserCatalogRow(88002, 'Following Title', {}, ['relation'])
+  const edge = { id: 'relation', type: 'mediaRelationships', attributes: { role: 'prequel' },
+    relationships: { destination: { data: { id: root.id, type: 'anime' } } } }
+  let finishRecent
+  t.mock.method(globalThis, 'fetch', (address) => {
+    if (new URL(address).searchParams.get('sort') === '-startDate') {
+      return new Promise(resolve => { finishRecent = () => resolve(Response.json({ data: [child], included: [laterParent, edge] })) })
+    }
+    return Response.json({ data: [root], included: [] })
+  })
+  const snapshots = []
+  const pending = loadRecommendationPool(undefined, { onPreview: value => snapshots.push(value) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ids(snapshots[0]), ['kitsu-88001'])
+  finishRecent()
+  const result = await pending
+  assert.deepEqual(snapshots.at(-1), { items: [], related: [], seriesMetadata: [], revokedIds: ['kitsu-88001'] })
+  assert.deepEqual(result.revokedIds, ['kitsu-88001'])
+  assert.ok(!JSON.stringify(result).includes('Denied Update'))
+})
+
+test('definitive preview revocation is sticky even if settlement replaces its evidence', async () => {
+  const root = previewRoot('shared', 'Original title')
+  const alternate = previewRoot('alternate', 'Different title')
+  const snapshots = []
+  const result = await loadRecommendationPool(undefined, {
+    onPreview: value => snapshots.push(value),
+    fetchPage(_, { filters: { sort }, onPreview }) {
+      if (sort === 'popular') { onPreview({ items: [root] }); return { items: [root], hasMore: false } }
+      onPreview({ items: [previewRoot('shared', 'Mismatched title')] })
+      onPreview({ items: [alternate] })
+      return { items: [alternate], hasMore: false }
+    },
+  })
+  assert.deepEqual(snapshots.map(ids), [['shared'], [], ['alternate']])
+  assert.deepEqual(result.revokedIds, ['shared'])
+  assert.deepEqual(ids(result), ['alternate'])
+  assert.ok(result.state.seen.has('shared'))
+})
+
+test('aborting a progressive deck prevents any later preview and keeps cursors uncommitted', async () => {
+  const controller = new AbortController()
+  const previews = []
+  let pushRecent, finishRecent
+  const pending = loadRecommendationPool(undefined, {
+    signal: controller.signal,
+    onPreview: value => previews.push(ids(value)),
+    fetchPage(_, { filters: { sort }, onPreview }) {
+      if (sort === 'popular') {
+        const p = previewRoot('popular')
+        onPreview({ items: [p] })
+        return { items: [p], hasMore: true }
+      }
+      pushRecent = onPreview
+      return new Promise(resolve => { finishRecent = resolve })
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  const late = { items: [previewRoot('late')], hasMore: true }
+  pushRecent(late)
+  finishRecent(late)
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.deepEqual(previews, [['popular']])
+})

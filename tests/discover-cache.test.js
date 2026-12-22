@@ -144,3 +144,99 @@ test('intentionally deferred recent lane stays cacheable with an unchanged curso
   await tick()
   assert.equal(cache.read(other), undefined)
 })
+
+test('a late foreground reader of an unfinished prewarm gets only the newest preview, not a ready cache hit', async () => {
+  let publish, resolvePage
+  const cache = createDiscoverPageCache({ fetchFirst: (_, { onPreview }) => {
+    publish = onPreview
+    return new Promise(resolve => { resolvePage = resolve })
+  } })
+  assert.equal(cache.prefetch(base), true)
+  await tick()
+  const early = { items: [{ id: 'kitsu-42' }] }
+  publish(early)
+  early.items[0].id = 'producer mutated'
+  publish({ items: [], revokedIds: ['kitsu-42'] })
+  assert.equal(cache.read(base), undefined)
+  const previews = []
+  const active = cache.load(base, { onPreview: result => previews.push(result) })
+  assert.deepEqual(previews, [{ items: [], revokedIds: ['kitsu-42'] }])
+  const safe = { items: [{ id: 'replacement' }], revokedIds: ['kitsu-42'] }
+  publish(safe)
+  assert.deepEqual(previews[1], safe)
+  resolvePage(page('complete'))
+  assert.equal((await active).items[0].id, 'complete')
+  assert.equal(cache.read(base).items[0].id, 'complete')
+  publish({ items: [{ id: 'late' }] })
+  assert.equal(previews.length, 2)
+})
+
+test('coalesced readers get independent preview objects and canceled readers get no further previews', async () => {
+  let publish, resolvePage
+  const cache = createDiscoverPageCache({ fetchFirst: (_, { onPreview }) => {
+    publish = onPreview
+    return new Promise(resolve => { resolvePage = resolve })
+  } })
+  const cancel = new AbortController()
+  let deliveries = 0
+  const first = cache.load(base, { signal: cancel.signal, onPreview: result => {
+    deliveries++
+    result.items[0].id = 'mutated by first consumer'
+  } })
+  const secondTitles = []
+  const second = cache.load(base, { onPreview: result => secondTitles.push(result.items[0]?.id) })
+  await tick()
+  publish({ items: [{ id: 'one' }] })
+  cancel.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  publish({ items: [{ id: 'two' }] })
+  resolvePage(page())
+  await second
+  assert.equal(deliveries, 1)
+  assert.deepEqual(secondTitles, ['one', 'two'])
+})
+
+test('proven preview revocations cannot re-enter a final cache through a stale lane or sidecar', async () => {
+  const dropped = { id: 'kitsu-42' }, compatible = { id: 'kitsu-43' }
+  const cache = createDiscoverPageCache({ fetchFirst: async (_, { onPreview }) => {
+    onPreview({ items: [dropped] })
+    onPreview({ items: [], revokedIds: [dropped.id] })
+    onPreview({ items: [dropped, compatible] })
+    return { items: [dropped, compatible], related: [dropped], seriesMetadata: [dropped] }
+  } })
+  const received = []
+  const result = await cache.load(base, { onPreview: candidate => received.push(candidate) })
+  assert.deepEqual(received.map(candidate => candidate.items), [[dropped], [], [compatible]])
+  assert.deepEqual(result, { items: [compatible], related: [], seriesMetadata: [], revokedIds: [dropped.id] })
+  assert.deepEqual(cache.read(base), result)
+})
+
+test('one retained previewed request supports quick return without a second fetch', async () => {
+  const mecha = { ...base, genre: 'mecha' }
+  const loads = new Map()
+  const cache = createDiscoverPageCache({ fetchFirst: ({ genre }, { signal, onPreview }) => {
+    onPreview({ items: [{ id: genre }] })
+    return new Promise(resolve => loads.set(genre, { signal, resolve }))
+  } })
+  const firstOwner = new AbortController()
+  const seen = []
+  const first = cache.load(base, { signal: firstOwner.signal, onPreview: preview => seen.push(preview.items[0].id) })
+  await tick()
+  const initial = loads.get(base.genre)
+  assert.equal(cache.retainPreviewed(base), true)
+  firstOwner.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  assert.equal(initial.signal.aborted, false)
+  const secondOwner = new AbortController()
+  const second = cache.load(mecha, { signal: secondOwner.signal })
+  await tick()
+  assert.equal(cache.retainPreviewed(mecha), false, 'keep only one background request')
+  cache.cancelPrefetch(base)
+  secondOwner.abort()
+  await assert.rejects(second, { name: 'AbortError' })
+  const same = cache.load(base, { onPreview: preview => seen.push(preview.items[0].id) })
+  assert.equal(loads.get(base.genre), initial)
+  assert.deepEqual(seen, ['isekai', 'isekai'])
+  initial.resolve(page('done'))
+  assert.equal((await same).items[0].id, 'done')
+})
