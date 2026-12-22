@@ -24,7 +24,7 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
   useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction, loadingNext }) {
   const anime = available[0]
   const hasCard = anime && !loading && (!isSignedIn || remoteReady)
-  const placeholder = !hasCard && loadingNext && catalogStatus === 'loading' &&
+  const placeholder = !hasCard && catalogStatus === 'loading' &&
     !['catalog-next', 'catalog-retry'].includes(pendingAction) && !loading && (!isSignedIn || remoteReady)
   const attribution = useDemo
     ? tr('Testovací katalog', 'Demo catalog')
@@ -33,7 +33,7 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     '<header class="discover-intro"><h1 class="page-title" tabindex="-1">$0</h1></header>',
     tr('Objevovat', 'Discover'),
   )
-  const gesture = hasCard || placeholder
+  const gesture = hasCard
     ? h('<p class="discover-gesture" id="discover-gesture">$0</p>',
       tr('Tahem doleva přeskočíš, doprava uložíš.', 'Swipe left to skip, right to save.')) : ''
   const source = h('<p class="discover-catalog catalog-attribution">$0</p>', attribution)
@@ -61,7 +61,7 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     tr('Ukázat přeskočené znovu', 'Show skipped titles again')) : ''
   if (placeholder) {
     return view(h('<div class="discover-stage" aria-hidden="true"><article class="discover-card discover-card-loading"><div class="discover-art"><span class="discover-emblem"></span></div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text"></span></p><h2 class="anime-title"></h2><p class="discover-description">$0</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" disabled>$1<span>$2</span></button><button class="button button-primary" type="button" disabled><span>$3</span>$4</button></div>$5$6',
-      tr('Načítám další tituly.', 'Loading more titles.'), arrowLeft, tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), arrowRight, undo, gesture), true)
+      loadingNext ? tr('Načítám další tituly.', 'Loading more titles.') : tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'), arrowLeft, tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), arrowRight, undo, gesture), true)
   }
   if (!anime) {
     if (catalogStatus === 'idle' || catalogStatus === 'loading') {

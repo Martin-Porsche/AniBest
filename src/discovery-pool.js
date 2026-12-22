@@ -1,9 +1,12 @@
 import { catalogFilters, discoverAnime } from './catalog-api.js'
+import { filterSeriesOrder } from './series-order.js'
 
 const sorts = ['popular', 'recent']
 const mixPattern = ['popular', 'popular', 'recent']
 const maxFeedFailures = 2
+const firstRecentGraceMs = 350
 const recentGraceMs = 2000
+const recentDeferred = new DOMException('Recent catalog deadline', 'AbortError')
 
 function abortReason(signal) {
   return signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -22,7 +25,7 @@ function abortable(task, signal) {
 
 const unseen = (item, seen) => typeof item?.id === 'string' && item.id !== '' && !seen.has(item.id)
 
-async function settlePages(requested, feeds, { signal, genre, age, fetchPage, seen }) {
+async function settlePages(requested, feeds, { signal, genre, age, fetchPage, seen, firstBatch }) {
   const recent = requested.includes('recent') ? new AbortController() : null
   const cancelRecent = () => recent?.abort(abortReason(signal))
   let recentPending = Boolean(recent)
@@ -40,10 +43,12 @@ async function settlePages(requested, feeds, { signal, genre, age, fetchPage, se
         }
       }
       const result = await fetchPage(feeds.popular.page, { signal, filters: { genre, age, sort } })
-      // Don't withhold a healthy popular page for the full timeout of supplemental recent results.
-      // If the popular lane fails or is exhausted, let recent wait for the provider's normal limit.
-      if (recentPending && !signal?.aborted && result.items.some((item) => unseen(item, seen))) {
-        timer = setTimeout(() => recent.abort(new DOMException('Recent catalog deadline', 'AbortError')), recentGraceMs)
+      // A raw popular result isn't necessarily displayable (for example an unresolved sequel).
+      if (recentPending && !signal?.aborted) {
+        const eligible = filterSeriesOrder(result.items, [], [], result.related, result.seriesMetadata)
+        if (eligible.some((item) => unseen(item, seen))) {
+          timer = setTimeout(() => recent.abort(recentDeferred), firstBatch ? firstRecentGraceMs : recentGraceMs)
+        }
       }
       return result
     })
@@ -111,12 +116,13 @@ function addSidecar(target, entries) {
   }
 }
 
-export async function loadRecommendationPool(state, { signal, filters, fetchPage = discoverAnime } = {}) {
+export async function loadRecommendationPool(state, { signal, filters, recentOnly = false, fetchPage = discoverAnime } = {}) {
   if (signal?.aborted) throw abortReason(signal)
   // Only public catalog filters leave this module, never library or recommendation signals.
   const genre = catalogFilters.genre.includes(filters?.genre) ? filters.genre : 'all'
   const age = catalogFilters.age.includes(filters?.age) ? filters.age : 'all'
-  if (state?.genre !== genre || state?.age !== age) {
+  const firstBatch = state?.genre !== genre || state?.age !== age
+  if (firstBatch) {
     state = {
       genre, age, seen: new Set(),
       feeds: {
@@ -126,12 +132,14 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
     }
   }
 
-  const remaining = sorts.filter((sort) => state.feeds[sort].hasMore)
+  // A single recovery can consume the deferred recent cursor without fetching popular again.
+  const lanes = recentOnly && !firstBatch && state.feeds.recent.hasMore ? ['recent'] : sorts
+  const remaining = lanes.filter((sort) => state.feeds[sort].hasMore)
   if (!remaining.length) return { items: [], related: [], seriesMetadata: [], state, hasMore: false }
   const healthy = remaining.filter((sort) => state.feeds[sort].failures < maxFeedFailures)
   // Let a parked lane resume on its original page once no healthier lane has results left.
   let requested = healthy.length ? healthy : remaining
-  const options = { signal, genre, age, fetchPage, seen: state.seen }
+  const options = { signal, genre, age, fetchPage, seen: state.seen, firstBatch }
   let pages = await settlePages(requested, state.feeds, options)
   if (signal?.aborted) throw abortReason(signal)
   const failed = ({ status }) => status === 'rejected'
@@ -159,8 +167,8 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
       addSidecar(related, result.value.related)
       addSidecar(seriesMetadata, result.value.seriesMetadata)
       feeds[sort] = { page: before.page + 1, hasMore: Boolean(result.value.hasMore), failures: 0 }
-    } else {
-      // Keep the failed cursor; two partial failures park it behind a healthier lane.
+    } else if (result.reason !== recentDeferred) {
+      // Actual errors park the cursor behind a healthier lane. A deferred page stays at its current cursor.
       feeds[sort] = { ...before, failures: before.failures + 1 }
     }
   })
@@ -170,5 +178,7 @@ export async function loadRecommendationPool(state, { signal, filters, fetchPage
   return {
     items, related: [...related.values()], seriesMetadata: [...seriesMetadata.values()],
     state: { genre, age, seen, feeds }, hasMore: sorts.some((sort) => feeds[sort].hasMore),
+    ...(pages.some((result) => result.status === 'fulfilled' && result.value.cacheable === false) ? { cacheable: false } : {}),
+    ...(pages.some((result) => result.status === 'rejected' && result.reason === recentDeferred) ? { deferredRecent: true } : {}),
   }
 }

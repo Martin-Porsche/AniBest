@@ -524,6 +524,7 @@ test('the optional predecessor deadline aborts only that request and keeps the u
   })
   const result = await discoverAnime()
   assert.equal(hydratedSignal.aborted, true)
+  assert.equal(result.cacheable, false)
   assert.deepEqual(result.items.map(({ id }) => id), ['kitsu-12268'])
   assert.deepEqual(result.related, [])
 })

@@ -202,12 +202,13 @@ test('the real catalog adapter applies theme and safety filters to both public l
   assert.equal(calls[1].params.get('filter[status]'), 'current,finished')
 })
 
-test('a responsive popular page waits at most two seconds for a stalled recent page', async (t) => {
+test('a loaded pool waits at most two seconds for a stalled recent page without advancing that lane', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = await loadRecommendationPool(undefined, { fetchPage(_, { filters }) { return page([filters.sort + '0']) } })
   const controller = new AbortController()
   let supplemental
   let finished = false
-  const resultPromise = loadRecommendationPool(undefined, {
+  const resultPromise = loadRecommendationPool(first.state, {
     signal: controller.signal,
     fetchPage(_, { signal, filters }) {
       if (filters.sort === 'popular') return page(['p1'])
@@ -223,9 +224,64 @@ test('a responsive popular page waits at most two seconds for a stalled recent p
   assert.equal(finished, false)
   assert.equal(supplemental.aborted, false)
   t.mock.timers.tick(1)
-  assert.deepEqual(ids(await resultPromise), ['p1'])
+  const result = await resultPromise
+  assert.deepEqual(ids(result), ['p1'])
   assert.equal(supplemental.aborted, true)
   assert.equal(controller.signal.aborted, false)
+  assert.deepEqual(result.state.feeds.recent, { page: 2, hasMore: true, failures: 0 })
+})
+
+test('first usable popular page defers only the slow recent cursor and accepts it next batch', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let recentSignal, finishRecent
+  const calls = []
+  const pending = loadRecommendationPool(undefined, {
+    fetchPage(cursor, { signal, filters: { sort } }) {
+      calls.push([sort, cursor])
+      if (sort === 'popular') return page(['popular1'])
+      recentSignal = signal
+      return new Promise(resolve => { finishRecent = resolve })
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(349)
+  assert.equal(recentSignal.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(recentSignal.aborted, true)
+  const result = await pending
+  assert.deepEqual(ids(result), ['popular1'])
+  assert.equal(result.deferredRecent, true)
+  assert.deepEqual(result.state.feeds.recent, { page: 1, hasMore: true, failures: 0 })
+  finishRecent({ ...page(['stale-recent'], false), related: [{ id: 'stale-relation' }] })
+  assert.deepEqual(result.related, [])
+  const next = await loadRecommendationPool(result.state, {
+    fetchPage(cursor, { filters: { sort } }) {
+      calls.push([sort, cursor])
+      return page(sort === 'popular' ? ['p2', 'p3', 'p4'] : ['p3', 'recent1', 'recent2'], false)
+    },
+  })
+  assert.deepEqual(calls, [['popular', 1], ['recent', 1], ['popular', 2], ['recent', 1]])
+  assert.deepEqual(ids(next), ['p2', 'p3', 'recent1', 'p4', 'recent2'])
+  assert.equal(next.hasMore, false)
+})
+
+test('a blocked sequel does not start the early deadline for usable recent results', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let recentSignal, finishRecent
+  const pending = loadRecommendationPool(undefined, {
+    fetchPage(_, { signal, filters: { sort } }) {
+      if (sort === 'popular') return { items: [{
+        id: 'sequel', title: 'Saga Season 2', seasonHint: 2, prerequisites: ['missing'], seriesDataIncomplete: false,
+      }], hasMore: false }
+      recentSignal = signal
+      return new Promise(resolve => { finishRecent = resolve })
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(3000)
+  assert.equal(recentSignal.aborted, false)
+  finishRecent(page(['independent'], false))
+  assert.ok(ids(await pending).includes('independent'))
 })
 
 test('the recent lane retains the provider timeout when the popular lane rejects', async (t) => {
@@ -359,4 +415,43 @@ test('complete series evidence discards a provisional requirement in either lane
     assert.deepEqual(result.seriesMetadata[0].prerequisites, ['kitsu-99', 'kitsu-6'])
     assert.equal(result.seriesMetadata[0].seriesDataIncomplete, seriesDataIncomplete)
   }
+})
+
+test('a fulfilled lane with optional predecessor outage marks the merged pool uncacheable', async () => {
+  const result = await loadRecommendationPool(undefined, {
+    fetchPage(_, { filters: { sort } }) {
+      return sort === 'recent' ? { ...page(['recent'], false), cacheable: false } : page(['popular'], false)
+    },
+  })
+  assert.deepEqual(ids(result), ['popular', 'recent'])
+  assert.equal(result.cacheable, false)
+  assert.equal(result.hasMore, false)
+})
+test('one recent-only recovery never consumes the existing popular cursor or parks a failed recovery', async () => {
+  const calls = []
+  const initial = await loadRecommendationPool(undefined, {
+    fetchPage(_, { filters: { sort } }) { return page([sort + '1']) },
+  })
+  assert.equal(initial.deferredRecent, undefined)
+  const outage = Error('supplement offline')
+  await assert.rejects(loadRecommendationPool(initial.state, {
+    recentOnly: true,
+    fetchPage(cursor, { filters: { sort } }) {
+      calls.push([sort, cursor])
+      throw outage
+    },
+  }), error => error === outage)
+  const next = await loadRecommendationPool(initial.state, {
+    recentOnly: true,
+    fetchPage(cursor, { filters: { sort } }) {
+      calls.push([sort, cursor])
+      return page(['recent2'], false)
+    },
+  })
+  assert.deepEqual(calls, [['recent', 2], ['recent', 2]])
+  assert.deepEqual(ids(next), ['recent2'])
+  assert.deepEqual(next.state.feeds.popular, initial.state.feeds.popular)
+  assert.equal(next.state.feeds.recent.hasMore, false)
+  assert.equal(next.hasMore, true)
+  assert.equal(next.deferredRecent, undefined)
 })

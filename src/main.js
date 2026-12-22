@@ -16,6 +16,7 @@ import { renderProfile } from './profile-view.js'
 import { PROFILE_BIO_LIMIT, normalizePrivateBio, normalizePrivateAvatar, prepareProfileAvatar } from './profile-data.js'
 import { recommendationDeck } from './recommendations.js'
 import { loadRecommendationPool } from './discovery-pool.js'
+import { createDiscoverPageCache } from './discover-cache.js'
 import { filterSeriesOrder } from './series-order.js'
 import { tr, currentLocale, setLocale, readGuestLocale, saveGuestLocale, normalizeLocale, localizeGenre, episodeProgressLabel } from './i18n.js'
 
@@ -88,6 +89,12 @@ const discovery = {
   status: 'idle', items: [], page: 0, hasMore: true, controller: null, pendingAction: '',
   filters: { ...defaultDiscoveryFilters }, filtersOpen: false, displayedId: '', genreScroll: 0,
 }
+const discoveryFirstPages = createDiscoverPageCache({
+  fetchFirst: (filters, { signal }) => filters.sort === 'recommended'
+    ? loadRecommendationPool(undefined, { signal, filters })
+    : discoverAnime(1, { signal, filters }),
+})
+let discoveryWarmHint
 const editorRequests = new WeakMap()
 
 function hasCatalogFilters(filters, defaults = defaultCatalogFilters) {
@@ -217,36 +224,65 @@ function cancelDiscoveryRequest() {
   discovery.pendingAction = ''
   discovery.status = discovery.page ? 'ready' : 'idle'
 }
-async function loadDiscoveryPage(trigger = '', focus = '') {
+function acceptDiscoveryPage(result, page, recommended) {
+  const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
+  for (const anime of rememberDiscoverySeries(result.items)) combined.set(anime.id, mergeSeriesRecord(combined.get(anime.id), anime))
+  for (const anime of rememberDiscoverySeries(result.related ?? [])) {
+    discovery.related.set(anime.id, mergeSeriesRecord(discovery.related.get(anime.id), anime))
+  }
+  for (const meta of result.seriesMetadata ?? []) {
+    if (typeof meta?.id !== 'string' || !/^kitsu-[1-9][0-9]{0,15}$/.test(meta.id)) continue
+    discovery.seriesMetadata.set(meta.id, mergeSeriesRecord(discovery.seriesMetadata.get(meta.id), meta))
+  }
+  discovery.items = [...combined.values()]
+  if (recommended) discovery.pool = result.state
+  discovery.page = page
+  discovery.hasMore = Boolean(result.hasMore)
+  discovery.status = 'ready'
+}
+function announceDiscoveryPage() {
+  if (lastDiscoveryAction) return
+  catalogFeedback(discovery.status === 'error' ? tr('Kitsu není dostupné.', 'Kitsu is unavailable.') :
+    available().length ? tr('Tituly z Kitsu jsou načtené.', 'Kitsu titles are loaded.') :
+    discovery.hasMore ? tr('Tato várka nemá vhodné tituly.', 'There are no eligible titles on this page.') : tr('V nabídce už další anime není.', 'There are no more anime to show.'))
+}
+function needsDeferredRecent(result, page) {
+  return page === 1 && result.deferredRecent === true && discovery.hasMore && !available().length
+}
+async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false } = {}) {
   if (view !== 'discover' || discovery.controller || loading || (session?.user && !remoteReady)) return
   if (!discovery.hasMore && discovery.status !== 'idle' && discovery.status !== 'error') return
+  const filters = { ...discovery.filters }
+  const recommended = recommendDiscovery()
+  const page = discovery.page + 1
+  const useCache = trigger !== 'catalog-retry'
+  const firstPage = page === 1
+  const cached = firstPage && useCache ? discoveryFirstPages.read(filters) : undefined
+  if (cached) {
+    acceptDiscoveryPage(cached, page, recommended)
+    if (needsDeferredRecent(cached, page)) {
+      // The user may already have saved or skipped every cached candidate.
+      void loadDiscoveryPage('', focus, { recentOnly: true })
+      return
+    }
+    catalogView(focus)
+    announceDiscoveryPage()
+    return
+  }
   const controller = new AbortController()
   discovery.controller = controller
   discovery.pendingAction = trigger
   discovery.status = 'loading'
-  const filters = { ...discovery.filters }
-  const recommended = recommendDiscovery()
   catalogView(focus)
   if (!lastDiscoveryAction) catalogFeedback(tr('Načítám tituly z Kitsu.', 'Loading titles from Kitsu.'))
-  const page = discovery.page + 1
+  let recoverDeferred = false
   try {
-    const options = { signal: controller.signal, filters }
-    const result = recommended ? await loadRecommendationPool(discovery.pool, options) : await discoverAnime(page, options)
+    const options = { signal: controller.signal, filters, ...(recentOnly ? { recentOnly: true } : {}) }
+    const result = firstPage ? await discoveryFirstPages.load(filters, { signal: controller.signal, useCache })
+      : recommended ? await loadRecommendationPool(discovery.pool, options) : await discoverAnime(page, options)
     if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
-    const combined = new Map(discovery.items.map((anime) => [anime.id, anime]))
-    for (const anime of rememberDiscoverySeries(result.items)) combined.set(anime.id, mergeSeriesRecord(combined.get(anime.id), anime))
-    for (const anime of rememberDiscoverySeries(result.related ?? [])) {
-      discovery.related.set(anime.id, mergeSeriesRecord(discovery.related.get(anime.id), anime))
-    }
-    for (const meta of result.seriesMetadata ?? []) {
-      if (typeof meta?.id !== 'string' || !/^kitsu-[1-9][0-9]{0,15}$/.test(meta.id)) continue
-      discovery.seriesMetadata.set(meta.id, mergeSeriesRecord(discovery.seriesMetadata.get(meta.id), meta))
-    }
-    discovery.items = [...combined.values()]
-    if (recommended) discovery.pool = result.state
-    discovery.page = page
-    discovery.hasMore = Boolean(result.hasMore)
-    discovery.status = 'ready'
+    acceptDiscoveryPage(result, page, recommended)
+    recoverDeferred = needsDeferredRecent(result, page)
   } catch {
     if (discovery.controller !== controller || controller.signal.aborted || view !== 'discover') return
     discovery.status = 'error'
@@ -254,13 +290,42 @@ async function loadDiscoveryPage(trigger = '', focus = '') {
     if (discovery.controller === controller) {
       discovery.controller = null
       discovery.pendingAction = ''
-      const currentCard = document.querySelector('.discover-card')?.dataset.animeId
-      if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
-      if (!lastDiscoveryAction) catalogFeedback(discovery.status === 'error' ? tr('Kitsu není dostupné.', 'Kitsu is unavailable.') :
-        available().length ? tr('Tituly z Kitsu jsou načtené.', 'Kitsu titles are loaded.') :
-        discovery.hasMore ? tr('Tato várka nemá vhodné tituly.', 'There are no eligible titles on this page.') : tr('V nabídce už další anime není.', 'There are no more anime to show.'))
+      if (recoverDeferred) {
+        // Only the first deferred batch can continue automatically, using the retained cursor.
+        void loadDiscoveryPage('', '', { recentOnly: true })
+      } else {
+        const currentCard = document.querySelector('.discover-card')?.dataset.animeId
+        if (discovery.status !== 'ready' || !currentCard || available()[0]?.id !== currentCard) catalogView()
+        announceDiscoveryPage()
+      }
     }
   }
+}
+function cancelDiscoveryWarmHint() {
+  clearTimeout(discoveryWarmHint?.timer)
+  discoveryWarmHint = null
+}
+function cancelDiscoveryWarm(keep) {
+  cancelDiscoveryWarmHint()
+  discoveryFirstPages.cancelPrefetch(keep)
+}
+function hintDiscoveryGenre(button) {
+  if (!button || view !== 'discover' || loading || busy || discovery.status !== 'ready' ||
+      (session?.user && !remoteReady) || navigator.onLine === false || document.hidden) return
+  const genre = button.dataset.id
+  if (!catalogFilters.genre.includes(genre) || genre === discovery.filters.genre) return
+  const connection = navigator.connection
+  if (connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType ?? '')) return
+  const selected = discovery.filters
+  if (discoveryWarmHint?.button === button) return
+  cancelDiscoveryWarmHint()
+  const timer = setTimeout(() => {
+    discoveryWarmHint = null
+    if (!button.isConnected || view !== 'discover' || busy || loading || discovery.status !== 'ready' ||
+        selected !== discovery.filters || document.hidden || (session?.user && !remoteReady)) return
+    discoveryFirstPages.prefetch({ ...selected, genre })
+  }, 160)
+  discoveryWarmHint = { timer, button }
 }
 function resetDiscoveryDeck() {
   discovery.items = []
@@ -276,6 +341,7 @@ function resetDiscoveryPage(filters, focus) {
   lastDiscoveryAction = null
   catalogFeedback('')
   show('')
+  cancelDiscoveryWarm(filters)
   cancelDiscoveryRequest()
   discovery.filters = filters
   resetDiscoveryDeck()
@@ -732,7 +798,9 @@ function setSession(next, event) {
   recentDecisions.length = 0
   lastDiscoveryAction = null
   discovery.seed = newDiscoverySeed()
+  cancelDiscoveryWarm()
   cancelDiscoveryRequest()
+  discoveryFirstPages.clear()
   resetDiscoveryDeck()
   entries = []
   guestReady = false
@@ -1454,6 +1522,19 @@ app.addEventListener('change', (event) => {
     resetDiscoveryPage({ ...discovery.filters, [field]: select.value }, focus)
   }
 })
+app.addEventListener('pointerover', event => {
+  if (event.pointerType === 'mouse') hintDiscoveryGenre(event.target.closest('button[data-action="discover-genre"]'))
+})
+app.addEventListener('focusin', event => {
+  if (event.target.matches('button[data-action="discover-genre"]:focus-visible')) hintDiscoveryGenre(event.target)
+})
+for (const name of ['pointerout', 'focusout']) {
+  app.addEventListener(name, event => {
+    const button = discoveryWarmHint?.button
+    if (button?.contains(event.target) && !button.contains(event.relatedTarget)) cancelDiscoveryWarmHint()
+  })
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDiscoveryWarm() })
 app.addEventListener('click', async (event) => {
   if (privateProfile?.busy && event.target.closest('.profile-file')) { event.preventDefault(); return }
   const btn = event.target.closest('button[data-action]')
@@ -1671,7 +1752,7 @@ window.addEventListener('focus', () => { if (!session?.user) void refreshGuestLi
 window.addEventListener('hashchange', () => {
   const next = location.hash === '#discover' ? 'discover' : 'library'
   if (next !== view) {
-    if (next !== 'discover') cancelDiscoveryRequest()
+    if (next !== 'discover') { cancelDiscoveryWarm(); cancelDiscoveryRequest() }
     if (next === 'library') continuingIds = []
     route(); rerender('.page-title')
   }

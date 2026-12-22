@@ -328,7 +328,7 @@ const RELATED_PAGE_LIMIT = 2
 const RELATED_PAGE_BUDGET_MS = 1350
 
 async function hydrateRelated(initial, filters, signal, add, register) {
-  if (initial.length === 0) return
+  if (initial.length === 0) return true
   ensureActive(signal)
   const controller = new AbortController()
   let stop
@@ -339,6 +339,7 @@ async function hydrateRelated(initial, filters, signal, add, register) {
   }
   signal?.addEventListener('abort', cancel, { once: true })
   const timer = setTimeout(cancel, RELATED_PAGE_BUDGET_MS)
+  let complete = true
   const attempted = new Set()
   const queue = new Map(initial.map((metadata) => [metadata.id, metadata]))
   try {
@@ -353,7 +354,8 @@ async function hydrateRelated(initial, filters, signal, add, register) {
           const bareId = id.slice(6)
           try {
             const payload = await fetchPage(catalogUrl({}, true, bareId), controller.signal, true)
-            if (controller.signal.aborted || payload.data.id !== bareId) return
+            if (controller.signal.aborted) return
+            if (payload.data.id !== bareId) { complete = false; return }
             const included = boundedDiscoveryIncluded(payload)
             const index = seriesIndex([payload.data], included)
             const categories = categoryIndex(included)
@@ -368,13 +370,14 @@ async function hydrateRelated(initial, filters, signal, add, register) {
               if (earlier.canHydrate && !earlier.item) queue.set(key, earlier.metadata)
             }
           } catch {
-            // The optional look-up must not fail the already-available Discovery page.
+            complete = false
           }
         })),
         deadline,
       ])
     }
     ensureActive(signal)
+    return complete && !controller.signal.aborted
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', cancel)
@@ -417,7 +420,7 @@ async function mapDiscovery(payload, filters, signal) {
     add(entry)
     if (entry.canHydrate && !entry.item) pending.push(entry.metadata)
   }
-  await hydrateRelated(pending, filters, signal, add, register)
+  const complete = await hydrateRelated(pending, filters, signal, add, register)
 
   // A prequel linkage may initially omit its target entirely. Re-evaluate the exact typed edge
   // once the bounded public lookup has confirmed what that target actually is.
@@ -434,7 +437,8 @@ async function mapDiscovery(payload, filters, signal) {
     seriesMetadataRows.push(entry.metadata)
     if (entry.item) related.push(entry.item)
   }
-  return { items, related, seriesMetadata: seriesMetadataRows }
+  // An optional outage must not poison a first-page cache after the provider recovers.
+  return { items, related, seriesMetadata: seriesMetadataRows, ...(complete ? {} : { cacheable: false }) }
 }
 
 function publicAnime(attributes) {
