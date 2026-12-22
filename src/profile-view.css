@@ -1,24 +1,28 @@
-#account.account-settings {
-  inline-size: min(100% - 2 * var(--gutter), 34rem);
-  scroll-padding-block: 16px;
+#account.account-settings { scroll-padding-block: 16px; }
+@media (min-width: 39.01rem) {
+  #account.account-settings { inline-size: min(100% - 2 * var(--gutter), 42rem); }
 }
 
 #account .account-settings-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 5px 12px;
   padding-block-end: 10px;
   border-block-end: 3px double var(--line);
 }
 
 #account .account-settings-header h2 {
-  align-self: center;
+  flex: 1 1 9rem;
+  min-inline-size: 0;
   font-size: clamp(1.4rem, 4.1vw, 1.9rem);
   letter-spacing: -.025em;
 }
 
 #account .account-settings-header [data-action="close"] {
+  flex: none;
+  margin-inline-start: auto;
   min-block-size: 44px;
   border-color: var(--control-line);
   color: var(--foreground);
@@ -31,7 +35,7 @@
 }
 
 #account .account-settings-email {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
   min-inline-size: 0;
   color: var(--muted);
   font-size: .875rem;
@@ -144,6 +148,14 @@
 #private-profile .profile-actions button { min-block-size: 44px; }
 #private-profile .profile-actions [aria-disabled="true"] { cursor: progress; opacity: .63; }
 
-@media (max-width: 34rem) {
+@media (max-width: 39rem) {
   #private-profile .profile-actions button { inline-size: 100%; }
+}
+
+@media (min-width: 50rem) {
+  #private-profile-form {
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.3fr);
+    gap: 16px 22px;
+  }
+  #private-profile .profile-actions { grid-column: 1 / -1; }
 }

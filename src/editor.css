@@ -1,5 +1,5 @@
 #editor {
-  inline-size: min(100% - 2 * var(--gutter), 37rem);
+  inline-size: min(100% - 2 * var(--gutter), 44rem);
   scroll-padding-block: 12px;
 }
 
@@ -109,11 +109,15 @@
 #editor [data-edit-message] { color: var(--muted); margin-block-start: 6px; }
 #editor [data-edit-message]:empty { margin-block-start: 0; }
 
-@media (min-width: 34rem) {
-  #editor .editor-fields { grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); }
+@media (min-width: 39.01rem) {
+  #editor .editor-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    align-items: start;
+    gap: 12px;
+  }
   #editor .editor-notes { grid-column: 1 / -1; }
 }
-@media (max-width: 33.999rem) {
+@media (max-width: 39rem) {
   #editor .editor-actions .button-primary { inline-size: 100%; }
 }
 

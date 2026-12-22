@@ -8,19 +8,23 @@
   --discover-rule: var(--control-line);
   --discover-accent-hover: var(--accent-hover);
   display: grid;
-  gap: 7px;
-  inline-size: min(100%, 44rem);
-  margin-inline: auto;
+  container: discover / inline-size;
+  gap: 6px;
 }
 
-.discover-intro,
-.discover-heading {
+.discover-workbench,
+.discover-controls,
+.discover-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 6px;
   min-inline-size: 0;
 }
 
 .discover-intro {
   position: relative;
-  padding-block-end: 7px;
+  padding-block-end: 4px;
   border-block-end: 1px solid var(--line);
 }
 
@@ -35,18 +39,10 @@
   pointer-events: none;
 }
 
-.discover-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 2px 12px;
-}
-
-.discover-heading .page-title {
+.discover-intro .page-title {
   margin: 0;
   color: var(--discover-text);
-  font-size: clamp(1.65rem, 6vw, 3.45rem);
+  font-size: clamp(1.6rem, 5cqi, 3.3rem);
   font-weight: 820;
   line-height: 1.08;
   letter-spacing: -.045em;
@@ -59,7 +55,7 @@
   line-height: 1.35;
 }
 
-.discover-gesture { margin-block-start: 4px; }
+.discover-catalog { margin-block-start: 4px; }
 
 .discover-ranking {
   color: var(--discover-muted);
@@ -75,7 +71,8 @@
 .discover-view .discover-card {
   display: grid;
   min-inline-size: 0;
-  grid-template-columns: minmax(0, .4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  min-block-size: 9.125rem;
   border-color: var(--discover-rule);
   border-radius: 2px;
   background: var(--discover-panel);
@@ -105,7 +102,7 @@
   align-content: start;
   gap: 5px;
   min-inline-size: 0;
-  padding: clamp(12px, 3.3vw, 22px);
+  padding: 11px clamp(8px, 3.3cqi, 19px);
 }
 
 .discover-content .catalog-title-meta {
@@ -139,7 +136,7 @@
 .discover-content .anime-title {
   block-size: 2.4em;
   block-size: 2lh;
-  font-size: clamp(1.2rem, 4vw, 1.7rem);
+  font-size: clamp(1.125rem, 4cqi, 1.75rem);
   color: var(--discover-text);
   font-weight: 760;
   line-height: 1.2;
@@ -169,7 +166,7 @@
   min-inline-size: 0;
   padding: 8px clamp(4px, 2vw, 12px);
   border-radius: 3px;
-  font-size: clamp(.85rem, 3.7vw, .98rem);
+  font-size: clamp(.875rem, 3.6cqi, 1rem);
 }
 
 .discover-view .discover-actions .button-primary {
@@ -205,17 +202,79 @@
 .discover-view .discover-actions svg { flex: 0 0 16px; }
 .discover-view .discover-actions span { min-inline-size: 0; overflow-wrap: anywhere; }
 
-@media (min-width: 42rem) {
-  .discover-view { gap: 10px; }
-  .discover-stage { overflow: visible; }
-  .discover-view .discover-card { grid-template-columns: minmax(0, .47fr) minmax(0, 1fr); }
+@container discover (min-width: 37rem) {
+  .discover-view .discover-card {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    min-block-size: 14rem;
+  }
+
+  .discover-content { padding: 20px; }
 
   .discover-content .discover-description {
     block-size: 5.8em;
     block-size: 4lh;
     -webkit-line-clamp: 4;
   }
+}
 
+@container discover (min-width: 53rem) {
+  .discover-intro { padding-block-end: 10px; }
+
+  .discover-workbench {
+    grid-template-columns: clamp(14.5rem, 23cqi, 17rem) minmax(0, 1fr);
+    align-items: start;
+    gap: clamp(17px, 2.5cqi, 32px);
+    padding-block-start: 10px;
+  }
+
+  .discover-controls {
+    gap: 14px;
+    padding-inline-end: clamp(12px, 2cqi, 24px);
+    border-inline-end: 1px solid var(--line);
+  }
+
+  .discover-deck { gap: 10px; }
+
+  .discover-view .discover-card {
+    grid-template-columns: clamp(11.25rem, 22cqi, 17.625rem) minmax(0, 1fr);
+    min-block-size: clamp(18.5rem, 31cqi, 25rem);
+  }
+
+  .discover-content {
+    align-content: center;
+    gap: 9px;
+    padding: clamp(20px, 3cqi, 40px);
+  }
+
+  .discover-content .anime-title {
+    font-size: clamp(1.82rem, 3.2cqi, 2.7rem);
+  }
+
+  .discover-content .discover-description {
+    max-inline-size: 60ch;
+    block-size: 7.25em;
+    block-size: 5lh;
+    -webkit-line-clamp: 5;
+    font-size: 1rem;
+  }
+
+  .discover-view .discover-actions {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    justify-self: end;
+    inline-size: min(100%, 28rem);
+  }
+}
+
+/* The age mark gets its own line when enlarged text leaves no room beside it. */
+@container discover (max-width: 13rem) {
+  .discover-content .catalog-title-meta {
+    grid-template-columns: minmax(0, 1fr);
+    block-size: calc(2.7em + 6px);
+    block-size: calc(2lh + 6px);
+    justify-items: start;
+  }
+
+  .discover-content .catalog-age-code { max-inline-size: 100%; }
 }
 
 .discover-undo {
@@ -246,7 +305,7 @@
 
 .discover-undo [aria-disabled="true"] { opacity: .6; cursor: progress; }
 
-.discover-view > .empty-state {
+.discover-deck > .empty-state {
   padding: 12px 0;
   border: 0;
   border-block-start: 1px solid var(--discover-rule);

@@ -30,18 +30,23 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     ? tr('Testovací katalog', 'Demo catalog')
     : h('$0 <a href="https://kitsu.app/" target="_blank" rel="noopener noreferrer">Kitsu</a>', tr('Katalog a plakáty:', 'Catalog and posters:'))
   const intro = h(
-    '<header class="discover-intro"><div class="discover-heading"><h1 class="page-title" tabindex="-1">$0</h1><p class="discover-catalog catalog-attribution">$1</p></div>$2</header>',
-    tr('Objevovat', 'Discover'), attribution,
-    hasCard || placeholder ? h('<p class="discover-gesture" id="discover-gesture">$0</p>',
-      tr('Tahem doleva přeskočíš, doprava uložíš.', 'Swipe left to skip, right to save.')) : '',
+    '<header class="discover-intro"><h1 class="page-title" tabindex="-1">$0</h1></header>',
+    tr('Objevovat', 'Discover'),
   )
+  const gesture = hasCard || placeholder
+    ? h('<p class="discover-gesture" id="discover-gesture">$0</p>',
+      tr('Tahem doleva přeskočíš, doprava uložíš.', 'Swipe left to skip, right to save.')) : ''
+  const source = h('<p class="discover-catalog catalog-attribution">$0</p>', attribution)
   const panel = renderCatalogFilters(filters, 'discover', { open: filtersOpen })
   const genres = renderDiscoverGenres(filters?.genre)
   const lastResult = describeDiscoveryAction(lastAction)
   const undo = lastResult && !loading && (!isSignedIn || remoteReady)
     ? h('<div class="discover-undo"><p id="discover-last-action" title="$0">$0</p><button class="button button-ghost" type="button" data-action="undo-discovery" aria-describedby="discover-last-action">$1</button></div>',
       safe(lastResult), tr('Vrátit', 'Undo')) : ''
-  const view = (body, inlineUndo = false) => h('<section class="discover-view">$0$1$2$3$4</section>', intro, genres, panel, body, inlineUndo ? '' : undo)
+  const view = (body, inlineUndo = false) => h(
+    '<section class="discover-view">$0<div class="discover-workbench"><div class="discover-controls">$1$2</div><div class="discover-deck">$3$4$5</div></div></section>',
+    intro, genres, panel, body, inlineUndo ? '' : undo, source,
+  )
 
   if (loading) return view(h('<div class="empty-state"><p role="status">$0</p></div>', tr('Načítám knihovnu.', 'Loading your library.')))
   if (isSignedIn && !remoteReady) {
@@ -55,8 +60,8 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
   const repeat = skippedCount ? h('<button class="button button-ghost" type="button" data-action="reset-skipped">$0</button>',
     tr('Ukázat přeskočené znovu', 'Show skipped titles again')) : ''
   if (placeholder) {
-    return view(h('<div class="discover-stage" aria-hidden="true"><article class="discover-card discover-card-loading"><div class="discover-art"><span class="discover-emblem"></span></div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text"></span></p><h2 class="anime-title"></h2><p class="discover-description">$0</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" disabled>$1<span>$2</span></button><button class="button button-primary" type="button" disabled><span>$3</span>$4</button></div>$5',
-      tr('Načítám další tituly.', 'Loading more titles.'), arrowLeft, tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), arrowRight, undo), true)
+    return view(h('<div class="discover-stage" aria-hidden="true"><article class="discover-card discover-card-loading"><div class="discover-art"><span class="discover-emblem"></span></div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text"></span></p><h2 class="anime-title"></h2><p class="discover-description">$0</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" disabled>$1<span>$2</span></button><button class="button button-primary" type="button" disabled><span>$3</span>$4</button></div>$5$6',
+      tr('Načítám další tituly.', 'Loading more titles.'), arrowLeft, tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), arrowRight, undo, gesture), true)
   }
   if (!anime) {
     if (catalogStatus === 'idle' || catalogStatus === 'loading') {
@@ -103,10 +108,10 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
     safe(description || tr('Popis není k dispozici.', 'No description available.')),
     metadata ? h('<p>$0</p>', safe(metadata)) : '')
   return view(h(
-    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text">$5</span>$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1" aria-describedby="discover-title">$8<span>$14</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1" aria-describedby="discover-title"><span>$15</span>$9</button></div>$16$10$13$11',
+    '<div class="discover-stage"><article class="discover-card$0" data-anime-id="$1" aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art$2" style="--discover-tone:$3" aria-hidden="true"><span class="discover-emblem"></span>$4</div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text">$5</span>$12</p><h2 class="anime-title" id="discover-title" tabindex="-1">$6</h2><p class="discover-description">$7</p></div></article></div><div class="discover-actions"><button class="button button-secondary" type="button" data-action="skip" data-id="$1" aria-describedby="discover-title">$8<span>$14</span></button><button class="button button-primary" type="button" data-action="save-discovery" data-id="$1" aria-describedby="discover-title"><span>$15</span>$9</button></div>$16$17$10$13$11',
     artwork ? ' has-catalog-poster' : '', safe(anime.id), artwork ? ' catalog-discovery-art' : '', tone, artwork,
     safe(metadata), safe(anime.title), safe(description || tr('Popis není k dispozici.', 'No description available.')),
     arrowLeft, arrowRight, synopsis, notice, renderCatalogAge(anime.ageRating), ranking,
-    tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), undo,
+    tr('Přeskočit', 'Skip'), tr('Do „Chci vidět“', 'Add to Watchlist'), undo, gesture,
   ), true)
 }

@@ -1,6 +1,6 @@
 .discover-view .catalog-genres {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(5.2rem, 30%)), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -20,12 +20,8 @@
   overflow-wrap: anywhere;
 }
 
-/* Keep the longest theme intact at normal phone size without fixing single-line text. */
-@media (max-width: 22rem) {
-  .discover-view .catalog-genre[data-id="supernatural"] {
-    padding-inline: 1px;
-    letter-spacing: -.012em;
-  }
+@container discover (max-width: 13rem) {
+  .discover-view .catalog-genres { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .discover-view .catalog-genre[aria-pressed="true"] {
@@ -39,10 +35,12 @@
 
 .discover-view .catalog-genre:focus-visible { outline-color: var(--discover-accent-hover); outline-offset: -3px; }
 
-@media (min-width: 37rem) {
-  .discover-view .catalog-genres {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.2rem), 1fr));
-  }
+@container discover (min-width: 37rem) {
+  .discover-view .catalog-genres { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@container discover (min-width: 53rem) {
+  .discover-view .catalog-genres { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .catalog-filters {
@@ -160,9 +158,20 @@
 }
 
 .discover-view .catalog-filter-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content auto;
+  column-gap: 6px;
+  row-gap: 0;
   border-radius: 2px;
-  color: var(--discover-muted);
-  overflow-wrap: anywhere;
+  color: var(--discover-text);
+}
+
+.discover-view .catalog-filter-label > span { min-inline-size: 0; overflow-wrap: anywhere; }
+
+@container discover (max-width: 13rem) {
+  .discover-view .catalog-filter-summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .discover-view .catalog-filter-count { grid-area: 2 / 1; justify-self: start; }
+  .discover-view .catalog-filter-chevron { grid-area: 1 / 2; }
 }
 
 .discover-view .catalog-filter-summary:focus-visible { outline-color: var(--discover-accent-hover); }
