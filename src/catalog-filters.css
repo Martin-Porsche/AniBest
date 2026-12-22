@@ -24,6 +24,11 @@
   .discover-view .catalog-genres { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Under text enlargement, keep the longest theme word intact. */
+@container discover (max-width: 10rem) {
+  .discover-view .catalog-genre:is([data-id="supernatural"], [data-id="mecha"]) { grid-column: 1 / -1; }
+}
+
 .discover-view .catalog-genre[aria-pressed="true"] {
   background: var(--discover-panel);
   color: var(--discover-text);

@@ -541,8 +541,9 @@ test('explicit denial on a shared linked parent emits empty revocation and canno
   assert.deepEqual(ids(snapshots[0]), ['kitsu-88001'])
   finishRecent()
   const result = await pending
-  assert.deepEqual(snapshots.at(-1), { items: [], related: [], seriesMetadata: [], revokedIds: ['kitsu-88001'] })
+  assert.deepEqual(snapshots.at(-1), { items: [], related: [], seriesMetadata: [], revokedIds: ['kitsu-88001'], hardRevokedIds: ['kitsu-88001'] })
   assert.deepEqual(result.revokedIds, ['kitsu-88001'])
+  assert.deepEqual(result.hardRevokedIds, ['kitsu-88001'])
   assert.ok(!JSON.stringify(result).includes('Denied Update'))
 })
 
@@ -589,4 +590,24 @@ test('aborting a progressive deck prevents any later preview and keeps cursors u
   finishRecent(late)
   await assert.rejects(pending, { name: 'AbortError' })
   assert.deepEqual(previews, [['popular']])
+})
+
+test('authoritative later-page revocation suppresses the same ID from another lane and its related sidecar', async () => {
+  const id = 'kitsu-408'
+  const first = await loadRecommendationPool(undefined, {
+    fetchPage(_, { filters }) { return page([filters.sort === 'popular' ? id : 'recent-first']) },
+  })
+  const second = await loadRecommendationPool(first.state, {
+    fetchPage(_, { filters }) {
+      return filters.sort === 'popular' ? { ...page(['good']), hardRevokedIds: [id] } : {
+        ...page([id]),
+        related: [{ id }], seriesMetadata: [{ id }],
+      }
+    },
+  })
+  assert.deepEqual(ids(second), ['good'])
+  assert.deepEqual(second.revokedIds, [id])
+  assert.deepEqual(second.hardRevokedIds, [id])
+  assert.deepEqual(second.related, [])
+  assert.deepEqual(second.seriesMetadata, [])
 })

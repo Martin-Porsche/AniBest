@@ -224,8 +224,25 @@ function boundedDiscoveryIncluded(payload) {
   return included
 }
 
+const conflictingCategory = Symbol('conflicting catalog category')
+const conflictingProhibitedCategory = Symbol('conflicting prohibited catalog category')
+const prohibitedCategory = (category) => category === conflictingProhibitedCategory || EXCLUDED_CATEGORIES.has(category?.slug)
+const rejectedCategory = (category) => category === conflictingCategory || prohibitedCategory(category)
+
 function categoryIndex(included) {
-  return new Map(included.filter((entry) => entry?.type === 'categories').map(({ id, attributes }) => [id, attributes]))
+  const tags = new Map()
+  for (const entry of included) {
+    if (entry?.type !== 'categories' || typeof entry.id !== 'string' || !entry.id) continue
+    const { id, attributes } = entry
+    if (!tags.has(id)) tags.set(id, attributes)
+    else {
+      const prior = tags.get(id)
+      if (prior === conflictingCategory || prior === conflictingProhibitedCategory || prior?.slug !== attributes?.slug) {
+        tags.set(id, prohibitedCategory(prior) || prohibitedCategory(attributes) ? conflictingProhibitedCategory : conflictingCategory)
+      }
+    }
+  }
+  return tags
 }
 
 function catalogTitle(attributes) {
@@ -313,14 +330,14 @@ function rowWithSeries(item, meta) {
 function relatedSeries(id, index, filters, categories, complete = false) {
   const resource = index.anime.get(id)
   const links = resource?.relationships?.categories?.data
-  const restricted = Array.isArray(links) && links.some((link) => EXCLUDED_CATEGORIES.has(categories.get(link?.id)?.slug))
+  const restricted = Array.isArray(links) && links.some((link) => rejectedCategory(categories.get(link?.id)))
   const allowed = resource && publicAnime(resource.attributes) && !restricted
   const canFollow = allowed && SERIES_SUBTYPES.has(resource.attributes.subtype)
   const next = new Set()
   const metadata = seriesMetadata(allowed ? resource : { id }, index, next)
   let item = null
   if (canFollow && !metadata.seriesDataIncomplete) {
-    const [candidate] = mapAnime([resource], filters, categories, true)
+    const [candidate] = mapAnime([resource], filters, categories)
     if (candidate) item = rowWithSeries(candidate, metadata)
   }
   return { metadata, item, next, canFollow, canHydrate: !complete && (!resource?.attributes || canFollow) }
@@ -443,7 +460,7 @@ async function mapDiscovery(payload, filters, signal, onPreview) {
   const data = payload.data.slice(0, PAGE_SIZE)
   const included = boundedDiscoveryIncluded(payload)
   const categories = categoryIndex(included)
-  const source = mapAnime(data, filters, categories, true)
+  const source = mapAnime(data, filters, categories)
   const index = seriesIndex(data, included)
   const seenParentIds = new Set()
   const trackedParents = new Set()
@@ -493,6 +510,24 @@ async function mapDiscovery(payload, filters, signal, onPreview) {
     return { items, related, seriesMetadata: seriesMetadataRows }
   }
   const revoked = new Set()
+  const hardRevoked = new Set()
+  const hardProof = () => hardRevoked.size ? { hardRevokedIds: [...hardRevoked] } : {}
+  const observedResources = () => [
+    ...data.map(resource => [resource, categories]),
+    ...[...trackedParents].map(key => {
+      const id = key.slice(6)
+      return [index.anime.get(id), categoriesByAnime.get(id) ?? categories]
+    }),
+  ]
+  function revokeHardDenials(resources) {
+    for (const [resource, tagIndex] of resources) {
+      if (resource?.type === 'anime' && validAnimeId(resource.id) && hardDiscoveryDenial(resource, tagIndex)) {
+        const id = 'kitsu-' + resource.id
+        revoked.add(id)
+        hardRevoked.add(id)
+      }
+    }
+  }
   const publish = (result) => {
     ensureActive(signal)
     const observe = (resource, tagIndex) => {
@@ -500,22 +535,18 @@ async function mapDiscovery(payload, filters, signal, onPreview) {
       const id = 'kitsu-' + resource.id
       // Recent's released-only sort is not a content gate. Never forward a denied title or poster.
       if (explicitDiscoveryGateFailure(resource, filters, tagIndex)) return [{ id, blocked: true }]
-      const [row] = mapAnime([resource], { ...filters, sort: 'popular' }, tagIndex, true)
+      const [row] = mapAnime([resource], { ...filters, sort: 'popular' }, tagIndex)
       return row ? [rowWithSeries(row, seriesMetadata(resource, index, new Set()))]
         : [{ id, seriesDataIncomplete: true }]
     }
-    const proof = [
-      ...data.flatMap(resource => observe(resource, categories)),
-      ...[...trackedParents].flatMap(key => {
-        const id = key.slice(6)
-        return observe(index.anime.get(id), categoriesByAnime.get(id) ?? categories)
-      }),
-    ]
-    const evidence = { ...result, proof }
+    const resources = observedResources()
+    revokeHardDenials(resources)
+    const proof = resources.flatMap(([resource, tagIndex]) => observe(resource, tagIndex))
+    const evidence = { ...result, proof, ...hardProof() }
     const preview = discoveryPreview([evidence])
     for (const id of preview.revokedIds ?? []) revoked.add(id)
     const safePreview = withoutRevokedDiscovery(preview, [...revoked])
-    onPreview(safePreview, evidence)
+    onPreview({ ...safePreview, ...hardProof() }, evidence)
     ensureActive(signal)
     return withoutRevokedDiscovery(result, [...revoked])
   }
@@ -523,17 +554,26 @@ async function mapDiscovery(payload, filters, signal, onPreview) {
   const complete = await hydrateRelated(pending, filters, signal, add, register)
   const result = snapshot()
   // An optional outage must not poison a first-page cache after the provider recovers.
-  return { ...(onPreview ? publish(result) : result), ...(complete ? {} : { cacheable: false }) }
+  if (!onPreview) revokeHardDenials(observedResources())
+  return { ...(onPreview ? publish(result) : withoutRevokedDiscovery(result, [...revoked])), ...hardProof(), ...(complete ? {} : { cacheable: false }) }
+}
+
+function hardDiscoveryDenial(resource, categories) {
+  const age = resource.attributes?.ageRating
+  if (resource.attributes?.nsfw === true || age === 'R18') return true
+  const links = resource.relationships?.categories?.data
+  return Array.isArray(links) && links.some(link => link?.type === 'categories' && prohibitedCategory(categories.get(link.id)))
 }
 
 function explicitDiscoveryGateFailure(resource, filters, categories) {
   const age = resource.attributes?.ageRating
-  if (resource.attributes?.nsfw === true || (typeof age === 'string' && age &&
+  if (hardDiscoveryDenial(resource, categories) || (typeof age === 'string' && age &&
       (!ALLOWED_AGE_RATINGS.has(age) || (filters.age !== 'all' && filters.age !== age)))) return true
   const links = resource.relationships?.categories?.data
   if (!Array.isArray(links)) return false
-  const tags = links.map(link => link?.type === 'categories' ? categories.get(link.id)?.slug : null)
-  return tags.some(tag => EXCLUDED_CATEGORIES.has(tag)) ||
+  const records = links.map(link => link?.type === 'categories' ? categories.get(link.id) : null)
+  const tags = records.map(category => category?.slug)
+  return records.some(rejectedCategory) ||
     (tags.every(tag => typeof tag === 'string' && tag) && selectedCategories(filters.genre).some(tag => !tags.includes(tag)))
 }
 
@@ -541,7 +581,7 @@ function publicAnime(attributes) {
   return ALLOWED_AGE_RATINGS.has(attributes?.ageRating) && attributes?.nsfw === false
 }
 
-function mapAnime(resources, filters, categories, completeCategories = false) {
+function mapAnime(resources, filters, categories) {
   const items = new Map()
   const required = selectedCategories(filters.genre)
   for (const resource of resources.slice(0, PAGE_SIZE)) {
@@ -552,12 +592,12 @@ function mapAnime(resources, filters, categories, completeCategories = false) {
     if (filters.age !== 'all' && a.ageRating !== filters.age) continue
     if (filters.sort === 'recent' && !RELEASED_STATUSES.has(a.status)) continue
     const related = resource.relationships?.categories?.data
-    if (completeCategories && (!Array.isArray(related) || Array.from(related).some((category) => {
+    if (!Array.isArray(related) || related.some((category) => {
       const slug = categories.get(category?.id)?.slug
       return category?.type !== 'categories' || typeof slug !== 'string' || !slug
-    }))) continue
-    const tags = Array.isArray(related) ? related.map((category) => categories.get(category?.id)).filter(Boolean) : []
-    if (tags.some(({ slug }) => EXCLUDED_CATEGORIES.has(slug))) continue
+    })) continue
+    const tags = related.map((category) => categories.get(category.id))
+    if (tags.some(rejectedCategory)) continue
     if (!required.every((genre) => tags.some(({ slug }) => slug === genre))) continue
     const title = catalogTitle(a)
     if (!title) continue

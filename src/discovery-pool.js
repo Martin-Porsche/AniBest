@@ -146,18 +146,24 @@ export async function loadRecommendationPool(state, { signal, filters, recentOnl
   const previews = new Map()
   let previous = ''
   const revoked = new Set()
+  const hardRevoked = new Set()
+  const hardProof = () => hardRevoked.size ? { hardRevokedIds: [...hardRevoked] } : {}
+  const rememberHardDenials = (page) => {
+    for (const id of page.hardRevokedIds ?? []) if (typeof id === 'string') { hardRevoked.add(id); revoked.add(id) }
+  }
   const reportPreview = firstBatch && typeof onPreview === 'function' ? (sort, page, settled = false) => {
     if (signal?.aborted) return
+    rememberHardDenials(page)
     const prior = previews.get(sort)
     previews.set(sort, settled && prior?.proof ? { ...page, proof: prior.proof } : page)
     const snapshot = discoveryPreview(sorts.map(lane => previews.get(lane)).filter(Boolean), state.seen)
     for (const id of [...(page.revokedIds ?? []), ...(snapshot.revokedIds ?? [])]) revoked.add(id)
     const revokedIds = [...revoked]
     const items = snapshot.items.filter(({ id }) => !revoked.has(id))
-    const key = JSON.stringify([items.map(({ id }) => id), revokedIds])
+    const key = JSON.stringify([items.map(({ id }) => id), revokedIds, ...hardRevoked])
     if (key !== previous && (previous || items.length || revoked.size)) {
       previous = key
-      onPreview({ ...snapshot, items, ...(revoked.size ? { revokedIds } : {}) })
+      onPreview({ ...snapshot, items, ...(revoked.size ? { revokedIds } : {}), ...hardProof() })
     }
   } : undefined
   const options = { signal, genre, age, fetchPage, seen: state.seen, firstBatch, reportPreview }
@@ -184,6 +190,8 @@ export async function loadRecommendationPool(state, { signal, filters, recentOnl
     const sort = requested[index]
     const before = feeds[sort]
     if (result.status === 'fulfilled') {
+      rememberHardDenials(result.value)
+      for (const id of result.value.revokedIds ?? []) if (typeof id === 'string') revoked.add(id)
       lists[sort] = result.value.items
       addSidecar(related, result.value.related)
       addSidecar(seriesMetadata, result.value.seriesMetadata)
@@ -200,7 +208,7 @@ export async function loadRecommendationPool(state, { signal, filters, recentOnl
   const items = mixCandidates(lists, seen)
   return {
     items, related: [...related.values()].filter(keep), seriesMetadata: [...seriesMetadata.values()].filter(keep),
-    ...(revoked.size ? { revokedIds: [...revoked] } : {}),
+    ...(revoked.size ? { revokedIds: [...revoked] } : {}), ...hardProof(),
     state: { genre, age, seen, feeds }, hasMore: sorts.some((sort) => feeds[sort].hasMore),
     ...(pages.some((result) => result.status === 'fulfilled' && result.value.cacheable === false) ? { cacheable: false } : {}),
     ...(pages.some((result) => result.status === 'rejected' && result.reason === recentDeferred) ? { deferredRecent: true } : {}),

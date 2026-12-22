@@ -113,7 +113,7 @@ test('discovery builds bounded Kitsu offsets and uses unfiltered counts for pagi
   })
   assert.deepEqual(await discoverAnime(0), { items: [], related: [], seriesMetadata: [], hasMore: false })
   assert.deepEqual(await discoverAnime(1001), { items: [], related: [], seriesMetadata: [], hasMore: false })
-  assert.deepEqual(await discoverAnime(2), { items: [], related: [], seriesMetadata: [], hasMore: true })
+  assert.deepEqual(await discoverAnime(2), { items: [], related: [], seriesMetadata: [], revokedIds: ['kitsu-12'], hardRevokedIds: ['kitsu-12'], hasMore: true })
   const last = await discoverAnime(3)
   assert.equal(last.items[0].id, 'kitsu-14')
   assert.equal(last.hasMore, false)
@@ -451,7 +451,8 @@ test('related candidates never bypass exact theme, strict public age, or respons
   await fixture({ ...firstPage, included: [category('school', 'romance', 'Romance'), ...firstPage.included.slice(1)] })
   await fixture({ ...firstPage, included: [category('school', 'hentai', 'Hentai'), ...firstPage.included.slice(1)] })
   const restricted = await fixture({ ...firstPage, data: { ...firstPage.data, attributes: { ...firstPage.data.attributes, ageRating: 'R18', nsfw: true } } })
-  assert.equal(restricted.seriesMetadata.find((row) => row.id === 'kitsu-11469').title, null)
+  assert.ok(!restricted.seriesMetadata.some((row) => row.id === 'kitsu-11469'))
+  assert.deepEqual(restricted.revokedIds, ['kitsu-11469'])
   await fixture({ ...firstPage, data: { ...firstPage.data, id: '7000' } })
 })
 
@@ -624,4 +625,50 @@ test('preview-triggered cancellation rejects before an optional hydrated lookup 
     onPreview() { controller.abort() },
   }), { name: 'AbortError' })
   assert.equal(fake.mock.callCount(), 1)
+})
+
+test('Search distinguishes an explicitly empty taxonomy from unavailable or malformed category evidence', async (t) => {
+  const noRelationship = { ...anime('401'), relationships: {} }
+  const brokenRelationship = { ...anime('402'), relationships: { categories: { data: null } } }
+  const missingTarget = anime('403', {}, ['no-included-category'])
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [noRelationship, brokenRelationship, missingTarget, anime('404'), anime('405', {}, ['known'])],
+    included: [category('known', 'comedy', 'Comedy')],
+  }))
+  assert.deepEqual((await searchAnime('Example')).map(({ id }) => id), ['kitsu-404', 'kitsu-405'])
+})
+
+test('a contradictory provider category cannot be accepted by ordering duplicate taxonomy rows', async (t) => {
+  const contradictory = [category('same', 'drama', 'Drama'), category('same', 'comedy', 'Comedy')]
+  const identical = [category('duplicate', 'comedy', 'Comedy'), category('duplicate', 'comedy', 'Comedy')]
+  let reverse = false
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [seriesAnime('406', {}, [], ['same']), seriesAnime('407', {}, [], ['duplicate'])],
+    included: [...(reverse ? [...contradictory].reverse() : contradictory), ...identical],
+  }))
+  for (reverse of [false, true]) {
+    assert.deepEqual((await searchAnime('Example')).map(({ id }) => id), ['kitsu-407'])
+    const previews = []
+    const result = await discoverAnime(1, { onPreview: value => previews.push(value) })
+    assert.deepEqual(result.items.map(({ id }) => id), ['kitsu-407'])
+    assert.deepEqual(previews.flatMap(({ items }) => items.map(({ id }) => id)), ['kitsu-407'])
+  }
+})
+
+test('later discovery pages expose a hard catalog revocation without promoting or disclosing the disallowed row', async (t) => {
+  const ordinary = seriesAnime('408', { canonicalTitle: 'Previously verified' }, [], ['known'])
+  const disallowed = seriesAnime('408', { canonicalTitle: 'Must not be exposed', nsfw: true }, [], ['known'])
+  const tags = [category('known', 'isekai', 'Isekai')]
+  t.mock.method(globalThis, 'fetch', async address => {
+    const next = new URL(address).searchParams.get('page[offset]') === '12'
+    return Response.json({ data: [next ? disallowed : ordinary], included: tags, meta: { count: 13 } })
+  })
+  const filters = { genre: 'isekai' }
+  const first = await discoverAnime(1, { filters })
+  assert.deepEqual(first.items.map(({ id }) => id), ['kitsu-408'])
+  const second = await discoverAnime(2, { filters })
+  assert.deepEqual(second.items, [])
+  assert.deepEqual(second.revokedIds, ['kitsu-408'])
+  assert.deepEqual(second.hardRevokedIds, ['kitsu-408'])
+  assert.ok(!JSON.stringify(second).includes('Must not be exposed'))
 })

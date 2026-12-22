@@ -263,20 +263,75 @@ async function fetchDiscoveryMutation(row, undo, signal, stamps, entry) {
   return stamps ? payload[0] : true;
 }
 
-async function loadEntries(sdk, userId, columns) {
+function libraryLoadError(code) {
+  return Object.assign(new Error("Could not load the watchlist."), { code });
+}
+
+async function loadEntries(userId, columns, headers, signal) {
   const entries = [];
   let afterId = null;
   for (;;) {
-    let query = sdk.from(table).select(columns)
-      .eq("user_id", userId)
-      .order("anime_id")
-      .limit(pageSize);
-    if (afterId !== null) query = query.gt("anime_id", afterId);
-    const { data, error } = await query;
-    if (error) throw error;
-    entries.push(...data);
+    signal.throwIfAborted();
+    const url = new URL("rest/v1/" + table, endpoint.endsWith("/") ? endpoint : endpoint + "/");
+    url.searchParams.set("select", "user_id," + columns);
+    url.searchParams.set("user_id", "eq." + userId);
+    url.searchParams.set("order", "anime_id.asc");
+    url.searchParams.set("limit", String(pageSize));
+    if (afterId !== null) url.searchParams.set("anime_id", "gt." + afterId);
+    const response = await fetch(url, { headers, signal, cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+    const data = await response.json();
+    signal.throwIfAborted();
+    if (!response.ok) throw Object.assign(libraryLoadError(data?.code || "WATCHLIST_REQUEST_FAILED"), { message: data?.message || "Could not load the watchlist." });
+    if (!Array.isArray(data) || data.length > pageSize) throw libraryLoadError("WATCHLIST_RESPONSE_INVALID");
+    for (const row of data) {
+      if (row?.user_id !== userId || typeof row.anime_id !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(row.anime_id) || (afterId !== null && row.anime_id <= afterId)) throw libraryLoadError("WATCHLIST_RESPONSE_INVALID");
+      afterId = row.anime_id;
+      const { user_id, ...entry } = row;
+      entries.push(entry);
+    }
     if (data.length < pageSize) return entries;
-    afterId = data.at(-1).anime_id;
+  }
+}
+
+async function loadWatchlist(userId, signal) {
+  const { data: current, error } = await requireClient().auth.getSession();
+  signal.throwIfAborted();
+  if (error || !userId || current?.session?.user?.id !== userId || !current.session.access_token) {
+    throw libraryLoadError("WATCHLIST_ACCOUNT_CHANGED");
+  }
+  // Every page must use the same account, even if the SDK session changes in the meantime.
+  const headers = { apikey: configuredKey, Authorization: "Bearer " + current.session.access_token };
+  let hasSnapshot = true;
+  let hasProgress = true;
+  let hasEditStamps = true;
+  for (;;) {
+    const columns = (hasSnapshot ? snapshotColumns : legacyColumns) + (hasProgress ? "," + progressColumn : "") + (hasEditStamps ? "," + editStampColumns : "");
+    try {
+      const entries = await loadEntries(userId, columns, headers, signal);
+      return hasProgress ? entries : entries.map((entry) => ({ ...entry, watched_episodes: null }));
+    } catch (error) {
+      if (hasProgress && missingProgressColumn(error)) hasProgress = false;
+      else if (hasSnapshot && missingSnapshotColumn(error)) hasSnapshot = false;
+      else if (hasEditStamps && missingEditStamps(error)) hasEditStamps = false;
+      else throw error;
+    }
+  }
+}
+
+async function boundedRequest(execute, timeoutCode) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = Object.assign(new Error("Request timed out."), { code: timeoutCode });
+      controller.abort(error);
+      reject(error);
+    }, 10000);
+  });
+  try {
+    return await Promise.race([execute(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -306,9 +361,12 @@ export const sync = {
   },
 
   async accountProfile() {
-    const { data, error } = await requireClient().auth.getUser();
-    if (error) throw error;
-    return data.user;
+    return boundedRequest(async (signal) => {
+      const { data, error } = await requireClient().auth.getUser();
+      signal.throwIfAborted();
+      if (error) throw error;
+      return data.user;
+    }, "ACCOUNT_PROFILE_TIMEOUT");
   },
 
   async loadPrivateProfile(expectedUserId, { signal } = {}) {
@@ -329,28 +387,32 @@ export const sync = {
 
   async saveLocale(locale, expectedUserId) {
     if (!normalizeLocale(locale)) throw new TypeError("Invalid locale");
-    const { auth } = requireClient();
-    const { data: current, error: sessionError } = await auth.getSession();
-    if (sessionError) throw sessionError;
-    if (!expectedUserId || current.session?.user?.id !== expectedUserId || !current.session.access_token) throw new Error("Account changed");
-    // Bind this write to the captured session, not whichever account is signed in after the await.
-    const response = await fetch(new URL("auth/v1/user", endpoint.endsWith("/") ? endpoint : endpoint + "/"), {
-      method: "PUT",
-      credentials: "omit",
-      redirect: "error",
-      headers: {
-        apikey: configuredKey,
-        Authorization: "Bearer " + current.session.access_token,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ data: { anibest_locale: locale } }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error("Account language update failed");
-    const payload = await response.json();
-    const user = payload?.user ?? payload;
-    if (user?.id !== expectedUserId || user.user_metadata?.anibest_locale !== locale) throw new Error("Account language update not confirmed");
-    return user;
+    return boundedRequest(async (signal) => {
+      const { auth } = requireClient();
+      const { data: current, error: sessionError } = await auth.getSession();
+      signal.throwIfAborted();
+      if (sessionError) throw sessionError;
+      if (!expectedUserId || current.session?.user?.id !== expectedUserId || !current.session.access_token) throw new Error("Account changed");
+      // Bind this write to the captured session, not whichever account is signed in after the await.
+      const response = await fetch(new URL("auth/v1/user", endpoint.endsWith("/") ? endpoint : endpoint + "/"), {
+        method: "PUT",
+        credentials: "omit",
+        redirect: "error",
+        headers: {
+          apikey: configuredKey,
+          Authorization: "Bearer " + current.session.access_token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ data: { anibest_locale: locale } }),
+        signal, cache: "no-store", referrerPolicy: "no-referrer",
+      });
+      if (!response.ok) throw new Error("Account language update failed");
+      const payload = await response.json();
+      signal.throwIfAborted();
+      const user = payload?.user ?? payload;
+      if (user?.id !== expectedUserId || user.user_metadata?.anibest_locale !== locale) throw new Error("Account language update not confirmed");
+      return user;
+    }, "ACCOUNT_LANGUAGE_TIMEOUT");
   },
 
   async sendLink(email, redirect) {
@@ -367,23 +429,7 @@ export const sync = {
   },
 
   async load(userId) {
-    const sdk = requireClient();
-    let hasSnapshot = true;
-    let hasProgress = true;
-    let hasEditStamps = true;
-    for (;;) {
-      const columns = (hasSnapshot ? snapshotColumns : legacyColumns) + (hasProgress ? "," + progressColumn : "") + (hasEditStamps ? "," + editStampColumns : "");
-      try {
-        const entries = await loadEntries(sdk, userId, columns);
-        return hasProgress ? entries : entries.map((entry) => ({ ...entry, watched_episodes: null }));
-      } catch (error) {
-        // Retry only for the two optional columns when reading an older deployment.
-        if (hasProgress && missingProgressColumn(error)) hasProgress = false;
-        else if (hasSnapshot && missingSnapshotColumn(error)) hasSnapshot = false;
-        else if (hasEditStamps && missingEditStamps(error)) hasEditStamps = false;
-        else throw error;
-      }
-    }
+    return boundedRequest(signal => loadWatchlist(userId, signal), "WATCHLIST_TIMEOUT");
   },
 
   createEntry: watchlist.create,

@@ -240,3 +240,120 @@ test('one retained previewed request supports quick return without a second fetc
   initial.resolve(page('done'))
   assert.equal((await same).items[0].id, 'done')
 })
+
+
+test('a same-filter theme hop keeps one already previewed flight without retaining a second', async () => {
+  const b = { ...base, genre: 'mecha' }, c = { ...base, genre: 'school-life' }
+  const flights = new Map()
+  const cache = createDiscoverPageCache({ fetchFirst: ({ genre }, { signal, onPreview }) => {
+    onPreview({ items: [{ id: genre }] })
+    return new Promise(resolve => flights.set(genre, { signal, resolve }))
+  } })
+  const aOwner = new AbortController()
+  const a = cache.load(base, { signal: aOwner.signal })
+  await tick()
+  const first = flights.get(base.genre)
+  cache.cancelPrefetch(b)
+  assert.equal(cache.retainPreviewed(base), true)
+  aOwner.abort()
+  await assert.rejects(a, { name: 'AbortError' })
+
+  const bOwner = new AbortController()
+  const bResult = cache.load(b, { signal: bOwner.signal })
+  await tick()
+  cache.cancelPrefetch(c)
+  assert.equal(first.signal.aborted, false, 'a visible public preview is not a hover-prefetch')
+  assert.equal(cache.retainPreviewed(b), false, 'only one detached flight can finish')
+  bOwner.abort()
+  await assert.rejects(bResult, { name: 'AbortError' })
+  assert.equal(flights.get(b.genre).signal.aborted, true)
+
+  const returned = []
+  const aAgain = cache.load(base, { onPreview: value => returned.push(value.items[0].id) })
+  assert.equal(flights.get(base.genre), first)
+  assert.deepEqual(returned, ['isekai'])
+  first.resolve(page('final-isekai'))
+  assert.equal((await aAgain).items[0].id, 'final-isekai')
+})
+
+test('retained public previews are cancelled by an age/sort change or leaving Discover', async () => {
+  for (const next of [{ ...base, age: 'R' }, { ...base, sort: 'rated' }, undefined]) {
+    let source
+    const cache = createDiscoverPageCache({ fetchFirst: (_, { signal, onPreview }) => {
+      source = signal
+      onPreview({ items: [{ id: 'public' }] })
+      return new Promise(() => {})
+    } })
+    const owner = new AbortController()
+    const result = cache.load(base, { signal: owner.signal })
+    await tick()
+    assert.equal(cache.retainPreviewed(base), true)
+    owner.abort()
+    await assert.rejects(result, { name: 'AbortError' })
+    assert.equal(source.aborted, false)
+    cache.cancelPrefetch(next)
+    assert.equal(source.aborted, true)
+  }
+})
+
+test('hard catalog denials remove stale rows from ready and pending themes without aborting them', async () => {
+  const dropped = { id: 'kitsu-408' }, safe = { id: 'kitsu-409' }
+  const b = { ...base, genre: 'mecha' }, c = { ...base, genre: 'school-life' }
+  let now = 0, pending
+  const source = { items: [dropped, safe], related: [dropped], seriesMetadata: [dropped] }
+  const cache = createDiscoverPageCache({ clock: () => now, ttl: 60, fetchFirst({ genre }, options) {
+    if (genre !== b.genre) return source
+    options.onPreview({ items: [dropped, safe] })
+    return new Promise(resolve => { pending = { resolve, signal: options.signal } })
+  } })
+  await cache.load(base)
+  const previews = []
+  const inFlight = cache.load(b, { onPreview: result => previews.push(result.items.map(item => item.id)) })
+  await tick()
+  cache.invalidateTitles([dropped.id])
+  assert.equal(cache.isInvalidated(dropped.id), true)
+  assert.equal(pending.signal.aborted, false, 'unrelated running fetch continues')
+  assert.deepEqual(cache.read(base).items, [safe])
+  assert.deepEqual(previews, [[dropped.id, safe.id], [safe.id]])
+  pending.resolve(source)
+  assert.deepEqual((await inFlight).items, [safe])
+  assert.deepEqual((await cache.load(c)).items, [safe], 'late authoritative result cannot restore a known blocked row')
+  now = 61
+  assert.equal(cache.isInvalidated(dropped.id), false)
+  assert.deepEqual((await cache.load(c)).items, [dropped, safe], 'bounded negative evidence may expire after fresh lookup')
+})
+
+test('a passive first-page prefetch applies hard proof from either preview or settlement', async () => {
+  const dropped = { id: 'kitsu-408' }, safe = { id: 'kitsu-409' }
+  const b = { ...base, genre: 'mecha' }
+  for (const phase of ['preview', 'settlement']) {
+    const cache = createDiscoverPageCache({ fetchFirst({ genre }, { onPreview }) {
+      if (genre === base.genre) return { items: [dropped, safe] }
+      if (phase === 'preview') onPreview({ items: [safe], hardRevokedIds: [dropped.id] })
+      return phase === 'settlement' ? { items: [safe], hardRevokedIds: [dropped.id] } : { items: [safe] }
+    } })
+    await cache.load(base)
+    assert.equal(cache.prefetch(b), true)
+    await tick()
+    assert.deepEqual(cache.read(base).items, [safe])
+    assert.deepEqual(cache.read(b).items, [safe])
+  }
+})
+
+test('hard proof notifies active deck only once, whether seen via a background preview or final result', async () => {
+  const events = []
+  const cache = createDiscoverPageCache({ onHardRevocations: ids => events.push(ids), fetchFirst(_, { onPreview }) {
+    onPreview({ items: [], hardRevokedIds: ['kitsu-408', 'kitsu-408'] })
+    return { items: [], hardRevokedIds: ['kitsu-408'] }
+  } })
+  assert.equal(cache.prefetch(base), true)
+  await tick()
+  assert.deepEqual(events, [['kitsu-408']])
+  cache.invalidateTitles(['kitsu-408'])
+  await tick()
+  assert.deepEqual(events, [['kitsu-408']])
+  cache.invalidateTitles(['kitsu-409'])
+  cache.clear()
+  await tick()
+  assert.deepEqual(events, [['kitsu-408']], 'cleared cache does not report obsolete known public data')
+})

@@ -43,7 +43,7 @@ export function renderLibrary(ctx) {
     safe(id), filter === id, id === 'all' ? copy('Všechno', 'All') : safe(statusLabel(id)),
     count(id === 'all' ? records.length : counts.get(id) || 0),
   )).join('')
-  const toolbar = h('<div class="library-tools"><label class="field library-search"><span class="library-sr-only">$0</span><input id="library-search" type="search" value="$1" placeholder="$0" autocomplete="off"></label><div class="toolbar library-filters" role="group" aria-label="$2">$3</div></div>',
+  const toolbar = h('<div class="library-tools"><label class="field library-search"><span class="library-sr-only">$0</span><input id="library-search" type="search" value="$1" placeholder="$0" autocomplete="off"></label><div class="toolbar library-filters" role="group" aria-label="$2">$3</div><span class="library-sr-only" id="library-results-feedback" role="status" aria-atomic="true"></span></div>',
     copy('Hledat v knihovně…', 'Search your library…'), safe(query), copy('Stav anime', 'Watch status'), filters)
   const term = searchableLibraryTitle(query)
   const matches = term ? records.filter(({ anime }) => searchableLibraryTitle(anime.title).includes(term)) : records

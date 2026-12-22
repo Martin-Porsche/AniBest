@@ -306,6 +306,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, te
   font-size: 1rem;
 }
 
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .form-stack input, .form-stack textarea, .field select { inline-size: 100%; }
 textarea { min-block-size: 6rem; resize: vertical; }
 .status-message { color: var(--muted); }
