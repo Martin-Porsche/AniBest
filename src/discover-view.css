@@ -2,15 +2,37 @@
 :root:has(.discover-view) { scrollbar-gutter: stable; }
 
 .discover-view {
+  --discover-panel: var(--surface);
+  --discover-text: var(--foreground);
+  --discover-muted: var(--muted);
+  --discover-rule: var(--control-line);
+  --discover-accent-hover: var(--accent-hover);
   display: grid;
-  gap: 8px;
-  inline-size: min(100%, 38rem);
+  gap: 7px;
+  inline-size: min(100%, 44rem);
   margin-inline: auto;
 }
 
 .discover-intro,
 .discover-heading {
   min-inline-size: 0;
+}
+
+.discover-intro {
+  position: relative;
+  padding-block-end: 7px;
+  border-block-end: 1px solid var(--line);
+}
+
+.discover-intro::after {
+  content: "";
+  position: absolute;
+  inset-block-end: -1px;
+  inset-inline-start: 0;
+  inline-size: clamp(24px, 10%, 46px);
+  block-size: 4px;
+  border-block: 1px solid var(--discover-rule);
+  pointer-events: none;
 }
 
 .discover-heading {
@@ -23,21 +45,24 @@
 
 .discover-heading .page-title {
   margin: 0;
-  font-size: clamp(1.75rem, 5vw, 2.5rem);
-  letter-spacing: -.025em;
+  color: var(--discover-text);
+  font-size: clamp(1.65rem, 6vw, 3.45rem);
+  font-weight: 820;
+  line-height: 1.08;
+  letter-spacing: -.045em;
 }
 
 .discover-catalog,
 .discover-gesture {
-  color: var(--muted);
-  font-size: .875rem;
-  line-height: 1.4;
+  color: var(--discover-muted);
+  font-size: .84rem;
+  line-height: 1.35;
 }
 
-.discover-gesture { margin-block-start: 5px; }
+.discover-gesture { margin-block-start: 4px; }
 
 .discover-ranking {
-  color: var(--muted);
+  color: var(--discover-muted);
   font-size: .875rem;
   line-height: 1.4;
 }
@@ -50,7 +75,11 @@
 .discover-view .discover-card {
   display: grid;
   min-inline-size: 0;
-  grid-template-columns: minmax(0, .34fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, .4fr) minmax(0, 1fr);
+  border-color: var(--discover-rule);
+  border-radius: 2px;
+  background: var(--discover-panel);
+  color: var(--discover-text);
   touch-action: pan-y pinch-zoom;
 }
 
@@ -61,40 +90,14 @@
   place-items: center;
   overflow: hidden;
   border-inline-end: 1px solid var(--line);
-  background: #35343b;
-  background: color-mix(in srgb, var(--discover-tone, #586f75) 32%, var(--surface));
-}
-
-.discover-art::before {
-  position: absolute;
-  inline-size: 12rem;
-  aspect-ratio: 1;
-  border: 1px solid rgb(255 255 255 / .19);
-  border-radius: 50%;
-  box-shadow: 0 0 0 12px rgb(255 255 255 / .05), 0 0 0 26px rgb(255 255 255 / .04);
-  transform: translate(26%, 17%);
-  content: "";
-}
-
-.discover-emblem,
-.discover-emblem::after {
-  border: 1px solid rgb(255 255 255 / .45);
-  border-radius: 5px;
-  background: rgb(255 255 255 / .10);
+  background: #141311;
 }
 
 .discover-emblem {
-  position: relative;
-  inline-size: 27px;
-  aspect-ratio: 4 / 5;
-  transform: rotate(-11deg);
-}
-
-.discover-emblem::after {
-  position: absolute;
-  inset: -4px 4px 4px -4px;
-  transform: rotate(-10deg);
-  content: "";
+  inline-size: clamp(26px, 7vw, 42px);
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--discover-rule);
+  box-shadow: -3px 3px 0 var(--discover-panel), -4px 4px 0 var(--discover-rule);
 }
 
 .discover-content {
@@ -112,6 +115,7 @@
   gap: 0 6px;
   block-size: calc(1.35em + 6px);
   block-size: calc(1lh + 6px);
+  color: var(--discover-muted);
   line-height: 1.35;
 }
 
@@ -136,20 +140,22 @@
   block-size: 2.4em;
   block-size: 2lh;
   font-size: clamp(1.2rem, 4vw, 1.7rem);
+  color: var(--discover-text);
+  font-weight: 760;
   line-height: 1.2;
-  letter-spacing: -.02em;
+  letter-spacing: -.025em;
   text-wrap: wrap;
 }
 
 .discover-content .discover-description {
   block-size: 2.9em;
   block-size: 2lh;
-  color: var(--foreground);
+  color: var(--discover-text);
   font-size: .925rem;
   line-height: 1.45;
 }
 
-.discover-card-loading .discover-content .discover-description { color: var(--muted); }
+.discover-card-loading .discover-content .discover-description { color: var(--discover-muted); }
 
 .discover-view .discover-actions {
   display: grid;
@@ -162,17 +168,47 @@
   min-block-size: 44px;
   min-inline-size: 0;
   padding: 8px clamp(4px, 2vw, 12px);
+  border-radius: 3px;
   font-size: clamp(.85rem, 3.7vw, .98rem);
 }
 
+.discover-view .discover-actions .button-primary {
+  border-color: var(--primary-border, #e38068);
+  background: var(--primary, #ad362b);
+  color: var(--primary-ink, #f5eddc);
+}
+
+.discover-view .discover-actions .button-secondary {
+  border-color: var(--discover-rule);
+  background: transparent;
+  color: var(--discover-text);
+}
+
 .discover-view .discover-actions .button[aria-disabled="true"] { opacity: .58; }
+
+.discover-view :is(.discover-actions .button, .discover-undo button, .catalog-synopsis summary):focus-visible {
+  outline-color: var(--discover-accent-hover);
+}
+
+@media (hover: hover) {
+  .discover-view .discover-actions .button-primary:not(:disabled, [aria-disabled="true"]):hover {
+    border-color: var(--primary-border, #e38068);
+    background: var(--primary-hover, #98291f);
+    color: var(--primary-ink, #f5eddc);
+  }
+
+  .discover-view .discover-actions .button-secondary:not(:disabled, [aria-disabled="true"]):hover {
+    background: var(--discover-panel);
+    color: var(--discover-text);
+  }
+}
 .discover-view .discover-actions svg { flex: 0 0 16px; }
 .discover-view .discover-actions span { min-inline-size: 0; overflow-wrap: anywhere; }
 
 @media (min-width: 42rem) {
-  .discover-view { gap: 14px; }
+  .discover-view { gap: 10px; }
   .discover-stage { overflow: visible; }
-  .discover-view .discover-card { grid-template-columns: minmax(9rem, .34fr) minmax(0, 1fr); }
+  .discover-view .discover-card { grid-template-columns: minmax(0, .47fr) minmax(0, 1fr); }
 
   .discover-content .discover-description {
     block-size: 5.8em;
@@ -180,9 +216,24 @@
     -webkit-line-clamp: 4;
   }
 
-  .discover-emblem { inline-size: 42px; }
 }
 
-.discover-undo { display: flex; justify-content: center; }
-.discover-undo [data-action="undo-discovery"] { min-block-size: 44px; }
+.discover-undo { display: flex; justify-content: start; }
+
+.discover-undo [data-action="undo-discovery"] {
+  min-block-size: 44px;
+  padding-inline: 8px;
+  color: var(--discover-muted);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
 .discover-undo [aria-disabled="true"] { opacity: .6; cursor: progress; }
+
+.discover-view > .empty-state {
+  padding: 12px 0;
+  border: 0;
+  border-block-start: 1px solid var(--discover-rule);
+  border-radius: 0;
+  background: none;
+}

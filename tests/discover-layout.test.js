@@ -103,3 +103,33 @@ test('Czech and English keep the same action hooks and a localized fallback desc
   assert.match(cs, /Vr\u00e1tit posledn\u00ed ulo\u017een\u00ed/)
   assert.match(en, /Undo last save/)
 })
+
+test('Discover decisions describe the current title, but loading buttons have no stale title reference', (t) => {
+  setLocale('en')
+  t.after(() => setLocale('en'))
+  for (const anime of [short, long]) {
+    const html = render({ available: [anime] })
+    const [, titleId, titleText] = /<h2[^>]* id="([^"]+)"[^>]*>([^<]*)<\/h2>/.exec(html) ?? []
+    assert.ok(titleId, 'the current card has a title target')
+    assert.equal(titleText, safe(anime.title))
+    for (const action of ['skip', 'save-discovery']) {
+      const button = new RegExp('<button[^>]* data-action="' + action + '"[^>]*>').exec(html)?.[0]
+      assert.ok(button, action + ' is present')
+      assert.doesNotMatch(button, /\bdisabled\b/)
+      assert.match(button, new RegExp('data-id="' + anime.id + '"'))
+      const describedBy = /aria-describedby="([^"]*)"/.exec(button)?.[1].split(/\s+/) ?? []
+      assert.ok(describedBy.includes(titleId), action + ' refers to this card title')
+    }
+  }
+
+  const held = render({ available: [], catalogStatus: 'loading', loadingNext: true })
+  const heldActions = /<div class="discover-actions">([\s\S]*?)<\/div>/.exec(held)?.[1]
+  assert.ok(heldActions, 'the action row is reserved during loading')
+  const buttons = [...heldActions.matchAll(/<button[^>]*>/g)].map(([button]) => button)
+  assert.equal(buttons.length, 2)
+  for (const button of buttons) {
+    assert.match(button, /\bdisabled\b/)
+    assert.doesNotMatch(button, /aria-describedby=/)
+  }
+  assert.doesNotMatch(held, /id="discover-title"/)
+})

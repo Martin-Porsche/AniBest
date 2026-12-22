@@ -13,18 +13,30 @@
 
 #editor :is(.editor-header, .editor-selected) > div { min-inline-size: 0; }
 #editor .editor-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding-block-end: 14px;
-  border-block-end: 1px solid var(--line);
+  padding-block-end: 10px;
+  border-block-end: 3px double var(--line);
 }
-#editor .editor-header h2 { font-size: clamp(1.38rem, 3.8vw, 1.8rem); }
+#editor .editor-header > div { flex: 1 1 9rem; }
+#editor .editor-close { flex: none; }
+#editor .editor-header h2 { font-size: clamp(1.4rem, 4.1vw, 1.9rem); letter-spacing: -.025em; }
 #editor :is(#editor-description, .editor-meta, .editor-optional) { color: var(--muted); font-size: .85rem; line-height: 1.4; }
 #editor #editor-description { margin-block-start: 4px; max-inline-size: 38ch; }
-#editor .editor-close { border-color: var(--control-line); margin-inline-start: auto; }
+#editor .editor-close { border-color: var(--control-line); color: var(--foreground); margin-inline-start: auto; }
 
-#editor .editor-catalog { display: grid; gap: 10px; }
+#editor .editor-catalog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+#editor .editor-catalog > * { min-inline-size: 0; }
 #editor .editor-catalog input { inline-size: 100%; font-size: 1rem; }
+#editor .catalog-filter-summary { flex-wrap: wrap; }
+#editor .catalog-filter-label { flex: 1 1 max-content; }
+#editor .catalog-filter-label > span { min-inline-size: 0; overflow-wrap: anywhere; }
+#editor .editor-catalog :is(.catalog-filter-label, .catalog-filter-count, .editor-meta, [data-result-count]) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
 #editor .editor-results-heading {
   display: flex;
   flex-wrap: wrap;
@@ -47,6 +59,7 @@
   align-items: center;
   gap: 10px;
   inline-size: 100%;
+  min-inline-size: 0;
   min-block-size: 53px;
   padding: 8px 10px;
   border: 0;
@@ -54,7 +67,7 @@
   background: transparent;
   text-align: start;
 }
-#editor .editor-result-copy { display: grid; gap: 2px; min-inline-size: 0; }
+#editor .editor-result-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-inline-size: 0; }
 #editor .editor-result strong { overflow-wrap: anywhere; font-weight: 680; }
 #editor .editor-chevron { color: var(--muted); font-size: 1.25rem; line-height: 1; }
 #editor .editor-no-results { padding: 11px 0; }
@@ -65,10 +78,8 @@
 #editor .editor-result:focus-visible { outline-offset: -2px; }
 
 #editor .editor-selected {
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-raised);
+  padding: 7px 0 10px;
+  border-block-end: 1px solid var(--line);
 }
 #editor .editor-selected h3 { font-size: clamp(1.13rem, 3.3vw, 1.36rem); overflow-wrap: anywhere; }
 #editor .editor-selected .editor-meta { margin-block-start: 3px; }
@@ -76,8 +87,8 @@
 #editor .editor-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  margin-block-start: 14px;
+  gap: 10px;
+  margin-block-start: 12px;
 }
 #editor .editor-fields .field { gap: 5px; }
 #editor .editor-fields :is(input, select, textarea) { inline-size: 100%; font-size: 1rem; }
@@ -96,6 +107,7 @@
 #editor .editor-remove .button { color: var(--warning); }
 #editor .button[aria-disabled="true"] { opacity: .63; cursor: progress; }
 #editor [data-edit-message] { color: var(--muted); margin-block-start: 6px; }
+#editor [data-edit-message]:empty { margin-block-start: 0; }
 
 @media (min-width: 34rem) {
   #editor .editor-fields { grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); }
@@ -103,4 +115,8 @@
 }
 @media (max-width: 33.999rem) {
   #editor .editor-actions .button-primary { inline-size: 100%; }
+}
+
+@media (max-width: 22rem) {
+  #editor .editor-fields select[name="status"] { padding-inline: 4px; }
 }

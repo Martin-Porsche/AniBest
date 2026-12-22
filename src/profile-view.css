@@ -1,7 +1,5 @@
 #account.account-settings {
   inline-size: min(100% - 2 * var(--gutter), 34rem);
-  padding: clamp(16px, 4vw, 24px);
-  overscroll-behavior: contain;
   scroll-padding-block: 16px;
 }
 
@@ -9,20 +7,24 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 8px 12px;
+  gap: 5px 12px;
+  padding-block-end: 10px;
+  border-block-end: 3px double var(--line);
 }
 
 #account .account-settings-header h2 {
   align-self: center;
-  font-size: clamp(1.38rem, 3.8vw, 1.8rem);
+  font-size: clamp(1.4rem, 4.1vw, 1.9rem);
+  letter-spacing: -.025em;
 }
 
 #account .account-settings-header [data-action="close"] {
   min-block-size: 44px;
   border-color: var(--control-line);
+  color: var(--foreground);
 }
 
-#account.account-settings .account-box {
+#account .account-box {
   padding: 0;
   border: 0;
   background: transparent;
@@ -32,7 +34,7 @@
   grid-column: 1 / -1;
   min-inline-size: 0;
   color: var(--muted);
-  font-size: .925rem;
+  font-size: .875rem;
   overflow-wrap: anywhere;
 }
 
@@ -53,20 +55,16 @@
 
 #account #account-language-help { color: var(--muted); font-size: .875rem; }
 
-#private-profile {
-  min-inline-size: 0;
-  padding-block-start: 14px;
-  border-block-start: 1px solid var(--line);
-}
+#private-profile { min-inline-size: 0; }
 
 #private-profile .profile-header h3 { font-size: clamp(1.12rem, 3vw, 1.35rem); }
-#private-profile .profile-header p { color: var(--muted); margin-block-start: 4px; }
+#private-profile .profile-header p { color: var(--muted); margin-block-start: 4px; font-size: .875rem; }
 #private-profile > .profile-status { margin-block: 10px; }
 
 #private-profile-form {
   display: grid;
-  gap: 14px;
-  margin-block-start: 13px;
+  gap: 10px;
+  margin-block-start: 10px;
 }
 
 #private-profile .profile-avatar-field {
@@ -77,7 +75,7 @@
 }
 
 #private-profile .profile-avatar-preview {
-  inline-size: clamp(58px, 19vw, 80px);
+  inline-size: clamp(52px, 17vw, 76px);
   aspect-ratio: 1;
   overflow: hidden;
   border: 1px solid var(--control-line);
@@ -128,7 +126,7 @@
 #private-profile .profile-bio { display: grid; gap: 6px; min-inline-size: 0; }
 #private-profile .profile-bio textarea {
   inline-size: 100%;
-  min-block-size: 5.5rem;
+  min-block-size: 4.75rem;
   font-size: 1rem;
 }
 #private-profile .profile-bio-details { justify-content: space-between; }

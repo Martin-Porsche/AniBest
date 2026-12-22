@@ -1,31 +1,49 @@
-.catalog-genres {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+.discover-view .catalog-genres {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(5.2rem, 30%)), 1fr));
+  gap: 1px;
   min-inline-size: 0;
   max-inline-size: 100%;
+  border: 1px solid var(--discover-rule);
+  background: var(--line);
 }
 
-.catalog-genres .catalog-genre {
-  flex: 0 0 auto;
+.discover-view .catalog-genre {
   min-block-size: 44px;
-  min-inline-size: 44px;
-  padding-inline: 8px;
-  font-size: .875rem;
-  white-space: nowrap;
+  min-inline-size: 0;
+  padding: 7px 4px;
+  border-color: transparent;
+  border-radius: 0;
+  background: var(--canvas);
+  color: var(--discover-muted);
+  font-size: .82rem;
+  overflow-wrap: anywhere;
 }
 
-.catalog-genres .catalog-genre[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
+/* Keep the longest theme intact at normal phone size without fixing single-line text. */
+@media (max-width: 22rem) {
+  .discover-view .catalog-genre[data-id="supernatural"] {
+    padding-inline: 1px;
+    letter-spacing: -.012em;
+  }
+}
+
+.discover-view .catalog-genre[aria-pressed="true"] {
+  background: var(--discover-panel);
+  color: var(--discover-text);
   text-decoration: underline;
-  text-underline-offset: .2em;
+  text-decoration-color: var(--discover-muted);
+  text-decoration-thickness: 2px;
+  text-underline-offset: .22em;
 }
 
-.catalog-genres .catalog-genre:focus-visible { outline-offset: -4px; }
-.catalog-genres .catalog-genre[aria-pressed="true"]:focus-visible { outline-color: var(--accent-ink); }
+.discover-view .catalog-genre:focus-visible { outline-color: var(--discover-accent-hover); outline-offset: -3px; }
 
+@media (min-width: 37rem) {
+  .discover-view .catalog-genres {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.2rem), 1fr));
+  }
+}
 
 .catalog-filters {
   min-inline-size: 0;
@@ -132,4 +150,34 @@
 
 @media (hover: hover) {
   .catalog-filter-summary:hover { background: var(--surface-raised); }
+}
+
+.discover-view .catalog-filters {
+  border-color: var(--discover-rule);
+  border-radius: 3px;
+  background: var(--canvas);
+}
+
+.discover-view .catalog-filter-summary {
+  border-radius: 2px;
+  color: var(--discover-muted);
+  overflow-wrap: anywhere;
+}
+
+.discover-view .catalog-filter-summary:focus-visible { outline-color: var(--discover-accent-hover); }
+
+.discover-view .catalog-filter-count.is-active {
+  background: var(--discover-panel);
+  color: var(--discover-text);
+}
+
+.discover-view .catalog-age-code {
+  border-radius: 2px;
+  color: var(--discover-muted);
+}
+
+@media (forced-colors: active) {
+  .discover-view .catalog-genres { border-color: ButtonText; }
+  .discover-view .catalog-genre[aria-pressed="true"] { text-decoration-color: Highlight; }
+  .discover-view :is(.catalog-genre, .catalog-filter-summary):focus-visible { outline-color: Highlight; }
 }
