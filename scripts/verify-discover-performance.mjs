@@ -54,6 +54,7 @@ function fixturePage(theme, categoryList, lane, age, offset) {
 }
 
 function inspectDiscover({ note, savedFastLane }) {
+  Math.random = () => 0.5
   localStorage.setItem('anibest:guest-locale:v1', 'en')
   const entries = [{
     anime_id: 'kitsu-999899',

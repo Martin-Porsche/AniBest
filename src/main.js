@@ -4,6 +4,8 @@ import './catalog-posters.css'
 import { renderLibrary } from './library-view.js'
 import { continueRecords, readProgressRecency, recordProgressRecency } from './library-state.js'
 import { describeDiscoveryAction, renderDiscover } from './discover-view.js'
+import { createDiscoveryCameo } from './discovery-cameo.js'
+import cameoPortrait from './assets/charlie-kirk.jpg'
 import brandMark from './anibest-mark.svg?no-inline'
 import { catalog, statuses, statusLabel, filterDiscovery, normalizeCatalogAnime, normalizeEntry, normalizeWatchedEpisodes, episodeProgressLimit } from './domain.js'
 import { catalogFilters, searchAnime, discoverAnime } from './catalog-api.js'
@@ -83,6 +85,7 @@ const demoById = new Map(catalog.map((anime) => [anime.id, anime]))
 const defaultCatalogFilters = Object.freeze({ genre: 'all', age: 'all', sort: 'popular' })
 const defaultDiscoveryFilters = Object.freeze({ ...defaultCatalogFilters, sort: 'recommended' })
 const newDiscoverySeed = () => (Math.random() * 0x100000000) >>> 0
+const discoveryCameo = createDiscoveryCameo()
 const discovery = {
   seed: newDiscoverySeed(), pool: undefined,
   related: new Map(), seriesMetadata: new Map(), preview: null, revoked: new Set(),
@@ -191,10 +194,17 @@ function currentDiscoveryDeck() {
   return { items, useDemo, personalized }
 }
 function available() { return currentDiscoveryDeck().items }
+function renderedDiscoveryId() {
+  const card = document.querySelector('.discover-view .discover-card')
+  return card?.hasAttribute('data-discovery-cameo') ? discoveryCameo.activeId : card?.dataset.animeId
+}
 function discover() {
   const { items, useDemo, personalized } = currentDiscoveryDeck()
-  if (!loading && (!session?.user || remoteReady)) discovery.displayedId = items[0]?.id ?? ''
-  return renderDiscover({ available: items, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
+  const ready = !loading && (!session?.user || remoteReady)
+  const id = ready ? items[0]?.id : undefined
+  if (ready) discovery.displayedId = id ?? ''
+  const cameoArtwork = !useDemo && discoveryCameo.observe(id) ? cameoPortrait : ''
+  return renderDiscover({ available: items, cameoArtwork, loading, remoteReady, isSignedIn: Boolean(session?.user), skippedCount: skipped.size,
     catalogStatus: discovery.status, useDemo, loadingNext: discovery.page > 0, lastAction: lastDiscoveryAction, hasMore: discovery.hasMore, pendingAction: discovery.pendingAction, filters: discovery.filters, filtersOpen: discovery.filtersOpen, personalized, poster, safe, h })
 }
 function catalogFeedback(message) {
@@ -224,7 +234,8 @@ function catalogView(focus) {
   if (focus || inView) {
     const nextView = document.querySelector('.discover-view')
     const nextTitle = activeAction === 'catalog-next' || activeAction === 'catalog-retry' ? nextView?.querySelector('#discover-title') : null
-    ;(nextView?.querySelector(target || '.page-title') || nextTitle || nextView?.querySelector('.page-title'))?.focus({ preventScroll: true })
+    const cameoContinue = nextView?.querySelector('[data-action="dismiss-discovery-cameo"]')
+    ;(nextView?.querySelector(target || '.page-title') || nextTitle || cameoContinue || nextView?.querySelector('.page-title'))?.focus({ preventScroll: true })
   }
 }
 function cancelDiscoveryRequest() {
@@ -237,7 +248,7 @@ function cancelDiscoveryRequest() {
 }
 // A retained request can disprove a title already copied into a different active theme.
 function applyHardDiscoveryRevocations(ids) {
-  const shown = view === 'discover' ? document.querySelector('.discover-card[data-anime-id]')?.dataset.animeId : null
+  const shown = view === 'discover' ? renderedDiscoveryId() : null
   for (const id of ids) {
     discovery.revoked.add(id)
     discovery.related.delete(id)
@@ -337,7 +348,7 @@ async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false 
   const active = () => discovery.controller === controller && !controller.signal.aborted && view === 'discover'
   function onPreview(snapshot) {
     if (!active()) return
-    const previouslyShown = document.querySelector('.discover-card[data-anime-id]')?.dataset.animeId
+    const previouslyShown = renderedDiscoveryId()
     acceptDiscoveryPreview(snapshot)
     const next = available()[0]?.id
     if (previouslyShown === next) return
@@ -345,7 +356,8 @@ async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false 
     catalogView()
     if (!lastDiscoveryAction && next) {
       announcedPreview = next
-      catalogFeedback(tr('Titul je připravený.', 'An anime is ready.'))
+      catalogFeedback(discoveryCameo.activeId === next ? tr('Bonusová karta.', 'Bonus card.') :
+        tr('Titul je připravený.', 'An anime is ready.'))
     }
   }
   try {
@@ -371,7 +383,7 @@ async function loadDiscoveryPage(trigger = '', focus = '', { recentOnly = false 
       } else if (continueAfterPreview) {
         void loadDiscoveryPage('')
       } else {
-        const currentCard = document.querySelector('.discover-card')?.dataset.animeId
+        const currentCard = renderedDiscoveryId()
         const keepsCard = discovery.status === 'ready' && currentCard && available()[0]?.id === currentCard
         if (!keepsCard) catalogView()
         if (!keepsCard || announcedPreview !== currentCard) announceDiscoveryPage()
@@ -516,7 +528,7 @@ function updateLibraryViews() {
     // Search/account controls outside the refreshed results keep the same DOM node and native caret.
     if (position.selector && (active !== document.activeElement || !active?.isConnected)) restoreLibraryPosition(position)
   } else {
-    const shown = document.querySelector('.discover-card[data-anime-id]')?.dataset.animeId
+    const shown = renderedDiscoveryId()
     if (discovery.status === 'idle') render()
     else if (!shown || shown !== available()[0]?.id) catalogView()
   }
@@ -619,7 +631,7 @@ function setBusy(next) {
     guestRefreshQueued = false
     queueMicrotask(() => void refreshGuestLibrary())
   }
-  document.querySelectorAll('[data-action="increment-progress"],[data-action="complete-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="undo-discovery"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.get(btn.dataset.id)?.blocked)) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
+  document.querySelectorAll('[data-action="increment-progress"],[data-action="complete-progress"],[data-action="save-discovery"],[data-action="skip"],[data-action="dismiss-discovery-cameo"],[data-action="undo-discovery"],[data-action="remove"],[data-action="change-title"],#entry-form button[type=submit]').forEach((btn) => { if (next || (btn.dataset.action === 'increment-progress' && uncertainProgress.get(btn.dataset.id)?.blocked)) btn.setAttribute('aria-disabled','true'); else btn.removeAttribute('aria-disabled') })
 }
 function updateEntries(entry, deleteId, from = entries) {
   const id = deleteId || entry.anime_id
@@ -998,6 +1010,7 @@ function setSession(next, event) {
   recentDecisions.length = 0
   lastDiscoveryAction = null
   discovery.seed = newDiscoverySeed()
+  discoveryCameo.reset()
   cancelDiscoveryWarm()
   cancelDiscoveryRequest()
   discoveryFirstPages.clear()
@@ -1611,7 +1624,8 @@ async function undoDiscovery() {
 
 async function discoveryAction(action, id) {
   const anime = available()[0]
-  if (view !== 'discover' || !anime || anime.id !== id || busy || loading || (session?.user && !remoteReady)) return
+  if (view !== 'discover' || !anime || anime.id !== id || busy || loading || (session?.user && !remoteReady) ||
+      document.querySelector('.discover-view .discover-card')?.dataset.animeId !== id) return
   show('')
   if (action === 'skip') {
     skipped.set(anime.id, anime)
@@ -1651,9 +1665,15 @@ async function discoveryAction(action, id) {
     if (version === authVersion && view === 'discover' && discovery.filters === filters) show(tr('Titul se nepodařilo přidat. Zkus to znovu.', "Couldn't add the title. Try again."), true)
   }
 }
+function dismissDiscoveryCameo(card) {
+  if (view !== 'discover' || !card?.isConnected || busy || loading || (session?.user && !remoteReady) ||
+      card !== document.querySelector('.discover-view .discover-card[data-discovery-cameo]')) return
+  if (discoveryCameo.dismiss(available()[0]?.id)) catalogView('#discover-title')
+}
 function wireSwipe() {
-  const card = document.querySelector('.discover-card[data-anime-id]')
+  const card = document.querySelector('.discover-card:is([data-anime-id], [data-discovery-cameo])')
   if (!card) return
+  const isCameo = card.hasAttribute('data-discovery-cameo')
   let start
   card.addEventListener('pointerdown', (event) => {
     if (busy || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
@@ -1672,7 +1692,9 @@ function wireSwipe() {
     const animeId = start.animeId
     start = null
     card.style.transform = ''
-    if (event.type === 'pointerup' && Math.abs(dx) >= 55 && Math.abs(dx) >= Math.abs(dy) * 1.3) void discoveryAction(dx > 0 ? 'save' : 'skip', animeId)
+    if (event.type !== 'pointerup' || Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.3 || !card.isConnected) return
+    if (isCameo) dismissDiscoveryCameo(card)
+    else void discoveryAction(dx > 0 ? 'save' : 'skip', animeId)
   }
   for (const event of ['pointerup','pointercancel','lostpointercapture']) card.addEventListener(event,end)
 }
@@ -1882,6 +1904,7 @@ app.addEventListener('click', async (event) => {
     recentDecisions.length = 0
     return catalogView('[data-action="skip"]')
   }
+  if (action === 'dismiss-discovery-cameo') return dismissDiscoveryCameo(btn.closest('.discover-view')?.querySelector('[data-discovery-cameo]'))
   if (action === 'skip' || action === 'save-discovery') return discoveryAction(action === 'skip' ? 'skip' : 'save', id)
   if (action === 'remove' && !busy && confirm(tr('Odebrat anime i tvoji poznámku z knihovny?', 'Remove this anime and your note from your library?'))) {
     const dialog = btn.closest('#editor')

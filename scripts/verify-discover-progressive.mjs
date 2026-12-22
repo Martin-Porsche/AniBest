@@ -87,6 +87,7 @@ function catalogFixture(kind, genre, lane, offset) {
 }
 
 function inspectBrowser({ saved, note }) {
+  Math.random = () => 0.5
   const known = [{ anime_id: 'kitsu-999899',
     anime: { id: 'kitsu-999899', title: 'Unshared fixture title', genre: 'Fantasy', episodes: 12 }, status: 'completed', rating: 10, note }]
   if (saved) {

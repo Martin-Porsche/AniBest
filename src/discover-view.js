@@ -21,7 +21,7 @@ export function describeDiscoveryAction(decision) {
 }
 
 export function renderDiscover({ available, loading, remoteReady, isSignedIn, skippedCount, catalogStatus,
-  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction, loadingNext }) {
+  useDemo, hasMore, pendingAction, poster, safe, h, filters, filtersOpen, personalized, lastAction, loadingNext, cameoArtwork = '' }) {
   const anime = available[0]
   const hasCard = anime && !loading && (!isSignedIn || remoteReady)
   const placeholder = !hasCard && catalogStatus === 'loading' &&
@@ -90,6 +90,16 @@ export function renderDiscover({ available, loading, remoteReady, isSignedIn, sk
       tr('V nabídce už další anime není', 'No more anime to discover'),
       skippedCount ? tr('Přeskočené tituly můžeš projít znovu.', 'You can revisit the titles you skipped.')
         : tr('Pokračování se nabídne, až máš v knihovně předchozí řady.', 'Later seasons appear once their earlier seasons are in your library.'), repeat))
+  }
+  if (cameoArtwork) {
+    return view(h(
+      '<div class="discover-stage"><article class="discover-card discover-cameo" data-discovery-cameo aria-labelledby="discover-title" aria-describedby="discover-gesture"><div class="discover-art catalog-discovery-art" aria-hidden="true"><span class="discover-emblem"></span><img class="catalog-poster" src="$0" alt="" width="500" height="667" decoding="async" draggable="false"></div><div class="discover-content"><p class="anime-meta catalog-title-meta"><span class="discover-meta-text">$1</span></p><h2 class="anime-title" id="discover-title" tabindex="-1">Charlie Kirk</h2><p class="discover-description">$2</p></div></article></div><div class="discover-actions"><button class="button button-primary discover-cameo-continue" type="button" data-action="dismiss-discovery-cameo" aria-describedby="discover-title"><span>$3</span>$4</button></div>$5<p class="discover-gesture" id="discover-gesture">$6</p><p class="catalog-attribution discover-cameo-credit"><a href="./credits/charlie-kirk.txt" target="_blank" rel="noopener">$7</a></p>',
+      safe(cameoArtwork), tr('Bonusová karta', 'Bonus card'),
+      tr('Neukládá se do knihovny.', 'Not saved to your watchlist.'),
+      tr('Pokračovat na anime', 'Continue to anime'), arrowRight, undo,
+      tr('Tahem na libovolnou stranu pokračuješ.', 'Swipe either way to continue.'),
+      tr('Foto: Gage Skidmore', 'Photo: Gage Skidmore'),
+    ), true)
   }
   const tone = /^#[0-9a-f]{6}$/i.test(anime.accent || '') ? anime.accent : '#586f75'
   const metadata = [localizeGenre(anime.genre), episodeText(anime.episodes)].filter(Boolean).join(' · ')

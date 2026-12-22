@@ -28,6 +28,7 @@ try {
   const { chromium } = await import(process.env.ANIBEST_PLAYWRIGHT_MODULE ?? 'playwright')
   browser = await chromium.launch({ headless: true, executablePath: process.env.ANIBEST_BROWSER_EXECUTABLE })
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+  await context.addInitScript(() => { Math.random = () => 0.5 })
   await context.route('**/*', route => {
     const url = new URL(route.request().url())
     if (url.origin === origin) return route.continue()

@@ -164,6 +164,8 @@
   font-size: clamp(.875rem, 3.6cqi, 1rem);
 }
 
+.discover-view .discover-actions .discover-cameo-continue { grid-column: 1 / -1; }
+
 .discover-view .discover-actions .button-primary {
   border-color: var(--primary-border, #e38068);
   background: var(--primary, #ad362b);

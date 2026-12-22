@@ -146,3 +146,19 @@ test('the only swipe feedback describes the exact latest Undo target, never the 
   assert.equal((skipped.match(/id="discover-last-action"/g) ?? []).length, 1)
   assert.doesNotMatch(render(), /discover-last-action|data-action="undo-discovery"/)
 })
+
+
+test('the bonus card has one dismiss action and cannot impersonate the underlying real title', (t) => {
+  setLocale('en')
+  t.after(() => setLocale('en'))
+  const html = render({ cameoArtwork: '/fixture-cameo.jpg', lastAction: { action: 'skip', anime: long } })
+  assert.deepEqual(stageHooks(html), stageHooks(render()))
+  assert.match(html, /data-discovery-cameo aria-labelledby="discover-title"/)
+  assert.match(html, /<h2[^>]*>Charlie Kirk<\/h2>/)
+  assert.match(html, /src="\/fixture-cameo.jpg"/)
+  assert.equal((html.match(/data-action="dismiss-discovery-cameo"/g) ?? []).length, 1)
+  assert.doesNotMatch(html, /data-anime-id=|data-action="(?:skip|save-discovery)"/)
+  assert.match(html, /data-action="undo-discovery"/)
+  assert.doesNotMatch(render({ cameoArtwork: '/fixture-cameo.jpg', available: [], catalogStatus: 'loading' }), /data-discovery-cameo/)
+  assert.doesNotMatch(render({ cameoArtwork: '/fixture-cameo.jpg', available: [], hasMore: false }), /data-discovery-cameo/)
+})
