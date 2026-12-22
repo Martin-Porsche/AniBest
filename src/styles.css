@@ -86,6 +86,9 @@ img, svg { display: block; max-inline-size: 100%; }
 .site-header > .top-actions { margin-inline-start: auto; }
 .site-header > .top-actions .button { border-color: var(--control-line); color: var(--foreground); }
 .header-language {
+  appearance: none;
+  cursor: pointer;
+  text-align: center;
   min-block-size: 44px;
   min-inline-size: 44px;
   max-inline-size: 100%;
@@ -341,6 +344,7 @@ textarea { min-block-size: 6rem; resize: vertical; }
 }
 
 @media (forced-colors: active) {
+  .header-language { appearance: auto; }
   :focus-visible { outline-color: Highlight; }
   .nav-link[aria-current="page"], .nav-link[aria-selected="true"], .nav-link.is-active, .nav-link.active { text-decoration-color: Highlight; }
 }
