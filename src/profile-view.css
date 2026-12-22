@@ -17,7 +17,7 @@
   flex: 1 1 9rem;
   min-inline-size: 0;
   font-size: clamp(1.4rem, 4.1vw, 1.9rem);
-  letter-spacing: -.025em;
+  letter-spacing: var(--type-heading-track);
 }
 
 #account .account-settings-header [data-action="close"] {
@@ -96,7 +96,7 @@
 #private-profile #profile-avatar-empty { display: grid; place-items: center; color: var(--muted); }
 #private-profile .profile-avatar-copy { min-inline-size: 0; }
 #private-profile .profile-avatar-copy h4,
-#private-profile .profile-bio > label { margin: 0; font-size: 1rem; font-weight: 680; }
+#private-profile .profile-bio > label { margin: 0; font-size: 1rem; font-weight: 600; }
 
 #private-profile :is(.profile-avatar-actions, .profile-bio-details, .profile-actions) {
   display: flex;

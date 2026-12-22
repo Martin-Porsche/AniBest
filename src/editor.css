@@ -18,7 +18,7 @@
 }
 #editor .editor-header > div { flex: 1 1 9rem; }
 #editor .editor-close { flex: none; }
-#editor .editor-header h2 { font-size: clamp(1.4rem, 4.1vw, 1.9rem); letter-spacing: -.025em; }
+#editor .editor-header h2 { font-size: clamp(1.4rem, 4.1vw, 1.9rem); letter-spacing: var(--type-heading-track); }
 #editor :is(#editor-description, .editor-meta, .editor-optional) { color: var(--muted); font-size: .85rem; line-height: 1.4; }
 #editor #editor-description { margin-block-start: 4px; max-inline-size: 38ch; }
 #editor .editor-close { border-color: var(--control-line); color: var(--foreground); margin-inline-start: auto; }
@@ -45,7 +45,7 @@
   gap: 4px 10px;
 }
 #editor .editor-results-heading h3 { font-size: 1rem; }
-#editor [data-result-count] { color: var(--muted); font-size: .83rem; font-variant-numeric: tabular-nums; }
+#editor [data-result-count] { color: var(--muted); font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
 #editor .editor-result-list {
   margin: 0;
   padding: 0;
@@ -68,7 +68,7 @@
   text-align: start;
 }
 #editor .editor-result-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-inline-size: 0; }
-#editor .editor-result strong { overflow-wrap: anywhere; font-weight: 680; }
+#editor .editor-result strong { overflow-wrap: anywhere; font-weight: 600; }
 #editor .editor-chevron { color: var(--muted); font-size: 1.25rem; line-height: 1; }
 #editor .editor-no-results { padding: 11px 0; }
 #editor .editor-no-results .button { margin-block-start: 5px; }

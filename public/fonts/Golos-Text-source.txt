@@ -1,0 +1,10 @@
+Golos Text — Paratype, Alexandra Korolkova and Vitaly Kuzmin, 2019
+Licensed under the SIL Open Font License 1.1; see Golos-Text-OFL.txt.
+Upstream: https://github.com/googlefonts/golos-text
+License source revision: cf2e27222937d97c2d858fff0499bcc667a64e9d
+
+Unmodified Google Fonts WOFF2 assets, version path v7, upright variable weights 400–700:
+Latin: https://fonts.gstatic.com/s/golostext/v7/q5uCsoe9Lv5t7Meb31EcExN8hA.woff2
+Latin Extended: https://fonts.gstatic.com/s/golostext/v7/q5uCsoe9Lv5t7Meb31EcEx18hLxR.woff2
+
+Only these two subsets are bundled; other scripts use the system font fallback.

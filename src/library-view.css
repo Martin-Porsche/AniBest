@@ -64,7 +64,7 @@
   border-radius: 4px;
   background: var(--surface-raised);
   color: var(--muted);
-  font-size: .79rem;
+  font-size: var(--type-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -148,9 +148,8 @@
   max-inline-size: 100%;
   padding: 0;
   border: 0;
-  font-size: .61rem;
-  font-weight: 700;
-  letter-spacing: .025em;
+  font-size: .75rem;
+  font-weight: 600;
 }
 
 .library-cover .anime-cover strong { display: none; }
@@ -163,7 +162,7 @@
 }
 
 .library-record .anime-title {
-  font-size: 1.12rem;
+  font-size: 1.125rem;
   text-wrap: initial;
 }
 
@@ -185,14 +184,14 @@
 
 .library-rating {
   color: var(--accent);
-  font-size: .88rem;
-  font-weight: 700;
+  font-size: var(--type-small);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .library-record .library-note {
   padding-block-start: 3px;
-  font-size: .9rem;
+  font-size: var(--type-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -239,7 +238,7 @@
 
 .library-progress-count > span:first-child {
   color: var(--muted);
-  font-size: .79rem;
+  font-size: var(--type-caption);
   overflow-wrap: anywhere;
 }
 
@@ -302,7 +301,6 @@
 }
 
 @media (max-width: 27rem) {
-  .library-header .page-title { font-size: clamp(1.45rem, 6.3vw, 1.82rem); }
   .library-add { padding-inline: .55rem; font-size: .9rem; }
 }
 

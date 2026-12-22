@@ -42,16 +42,12 @@
 .discover-intro .page-title {
   margin: 0;
   color: var(--discover-text);
-  font-size: clamp(1.6rem, 5cqi, 3.3rem);
-  font-weight: 820;
-  line-height: 1.08;
-  letter-spacing: -.045em;
 }
 
 .discover-catalog,
 .discover-gesture {
   color: var(--discover-muted);
-  font-size: .84rem;
+  font-size: var(--type-caption);
   line-height: 1.35;
 }
 
@@ -59,7 +55,7 @@
 
 .discover-ranking {
   color: var(--discover-muted);
-  font-size: .875rem;
+  font-size: var(--type-small);
   line-height: 1.4;
 }
 
@@ -138,9 +134,8 @@
   block-size: 2lh;
   font-size: clamp(1.125rem, 4cqi, 1.75rem);
   color: var(--discover-text);
-  font-weight: 760;
-  line-height: 1.2;
-  letter-spacing: -.025em;
+  line-height: var(--type-title-leading);
+  letter-spacing: -.01em;
   text-wrap: wrap;
 }
 
@@ -148,7 +143,7 @@
   block-size: 2.9em;
   block-size: 2lh;
   color: var(--discover-text);
-  font-size: .925rem;
+  font-size: .9375rem;
   line-height: 1.45;
 }
 

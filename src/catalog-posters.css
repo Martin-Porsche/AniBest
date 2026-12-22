@@ -1,4 +1,4 @@
-.catalog-attribution { color: var(--muted); font-size: .79rem; }
+.catalog-attribution { color: var(--muted); font-size: var(--type-caption); }
 .catalog-attribution a { color: var(--foreground); text-decoration: underline; text-underline-offset: .18em; }
 #editor .catalog-attribution { justify-self: start; }
 
@@ -25,7 +25,7 @@
 .catalog-discovery-art .catalog-poster { object-fit: contain; padding: 3px; }
 .catalog-discovery-art:has(img:not([hidden])) .discover-emblem { visibility: hidden; }
 .catalog-notice, .catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
-.catalog-notice p { color: var(--muted); font-size: .86rem; }
+.catalog-notice p { color: var(--muted); font-size: var(--type-small); }
 .discover-view button[aria-disabled="true"] { opacity: .63; cursor: progress; }
 
 .catalog-sr-only {
@@ -53,7 +53,7 @@
   max-inline-size: 65ch;
   padding-block-end: 7px;
   color: var(--discover-muted);
-  font-size: .9rem;
+  font-size: 1rem;
   overflow-wrap: anywhere;
 }
 
