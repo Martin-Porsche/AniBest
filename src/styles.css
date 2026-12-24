@@ -39,6 +39,10 @@
   --phone-dock-space: 0px;
   --font-ui: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
   --type-page: clamp(1.9rem, 5vw, 3.1rem);
+  --type-section: clamp(1.25rem, 1.16rem + .45vw, 1.5rem);
+  --type-entry: clamp(1.0625rem, 1.025rem + .18vw, 1.1875rem);
+  --type-note: .9375rem;
+  --type-field-label: .9375rem;
   --type-caption: .8125rem;
   --type-small: .875rem;
   --type-heading-track: -.017em;
@@ -141,11 +145,12 @@ img, svg { display: block; max-inline-size: 100%; }
   flex: 1 1 100%;
   padding-block: 4px;
   color: var(--warning);
-  font-size: .85rem;
+  font-size: var(--type-small);
+  overflow-wrap: anywhere;
 }
 @media (max-width: 28rem) {
   .site-header > .top-actions { gap: 4px; }
-  .site-header > .top-actions .button, .header-language { font-size: .82rem; padding-inline: 5px; }
+  .site-header > .top-actions .button, .header-language { font-size: var(--type-small); padding-inline: 5px; }
 }
 @media (max-width: 22rem) {
   .site-header { column-gap: 2px; }
@@ -230,7 +235,7 @@ img, svg { display: block; max-inline-size: 100%; }
   margin-block-end: 12px;
 }
 
-.section-header h2 { font-size: clamp(1.2rem, 3vw, 1.6rem); }
+.section-header h2, .empty-state > h2 { font-size: var(--type-section); }
 .panel > * + *, .account-box > * + *, .empty-state > * + * { margin-block-start: 12px; }
 .empty-state p, .anime-meta, .note { color: var(--muted); }
 .empty-state p, .note { max-inline-size: 64ch; }
@@ -325,7 +330,7 @@ img, svg { display: block; max-inline-size: 100%; }
 
 .form-stack, .field { display: grid; gap: 8px; }
 .form-stack { gap: 14px; }
-.field { min-inline-size: 0; font-size: .92rem; font-weight: 600; }
+.field { min-inline-size: 0; font-size: var(--type-field-label); font-weight: 600; }
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea {
   min-block-size: 44px;
   max-inline-size: 100%;

@@ -50,11 +50,12 @@
 }
 
 .discover-view .catalog-synopsis p {
-  max-inline-size: 65ch;
+  max-inline-size: 62ch;
+  line-height: 1.6;
   padding-block-end: 7px;
   color: var(--discover-muted);
   font-size: 1rem;
   overflow-wrap: anywhere;
 }
 
-.discover-view .catalog-synopsis strong { color: var(--discover-text); }
+.discover-view .catalog-synopsis strong { color: var(--discover-text); font-weight: 600; }

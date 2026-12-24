@@ -115,7 +115,8 @@
   gap: 4px;
   min-inline-size: 0;
   color: var(--foreground);
-  font-size: var(--type-caption);
+  font-size: var(--type-small);
+  line-height: 1.4;
   font-weight: 600;
 }
 

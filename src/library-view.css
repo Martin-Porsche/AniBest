@@ -82,7 +82,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: clamp(1.08rem, 3vw, 1.4rem);
+  font-size: var(--type-section);
+  font-weight: 700;
+  letter-spacing: -.012em;
   text-wrap: initial;
 }
 
@@ -162,7 +164,9 @@
 }
 
 .library-record .anime-title {
-  font-size: 1.125rem;
+  font-size: var(--type-entry);
+  font-weight: 600;
+  line-height: 1.28;
   text-wrap: initial;
 }
 
@@ -191,7 +195,8 @@
 
 .library-record .library-note {
   padding-block-start: 3px;
-  font-size: var(--type-small);
+  font-size: var(--type-note);
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -244,7 +249,7 @@
 
 .library-progress-count strong {
   color: var(--foreground);
-  font-size: .96rem;
+  font-size: 1rem;
   overflow-wrap: anywhere;
 }
 
@@ -269,8 +274,6 @@
 }
 
 .library-empty { padding: clamp(16px, 3vw, 23px); }
-
-.library-empty h2 { font-size: 1.22rem; }
 
 .library-first-form {
   display: grid;
