@@ -83,3 +83,12 @@ Rozdílné změny z více záložek se spojí. Pokud se liší dvě verze stejn�
 Po nejasné odpovědi při přičtení dílu aplikace ověří serverové potvrzení a uložený počet. Opakování v téže záložce používá stejný identifikátor; vytvoří-li aplikace potvrzení už při prvním pokusu, další pokus tentýž díl znovu nepřičte. Identifikátor zůstává při obnovení záložky díky `sessionStorage`; zavření záložky nebo zakázané úložiště tuto obnovu nemusí zachovat. Server nepřijme příkaz starší než sedm dní a při dalším přičtení uklidí potvrzení stejného účtu mimo toto okno. Na jiném zařízení po nejisté odpovědi nejdřív zkontroluj uložený počet; nový stisk na jiném zařízení je nová operace.
 
 Vývojové ověření migrace používá jen paměťovou databázi: `node scripts/verify-concurrent-watchlist.mjs` s dočasně dostupným balíčkem `@electric-sql/pglite` (nebo nastav `ANIBEST_PGLITE_MODULE` na cestu jeho modulu). Skript nečte konfiguraci Supabase a nemůže měnit živou databázi.
+
+### Regrese vykreslení a přístupnosti
+
+S místním Playwrightem a Chromium (bez přístupu k účtu nebo externímu katalogu):
+
+- `node scripts/verify-cross-tab-conflict-views.mjs` ověří pozdní souběžné změny v IndexedDB, duplicitní uložení, konflikt při Undo a zavřený editor. Kontrola zachovává novější údaje jiné záložky a ověří i jejich vykreslení.
+- `node scripts/verify-long-feedback.mjs` ověří dlouhý název a žánr v editoru, stavové oznámení, jeho akci a vodorovné přetékání při 100 % a 200 % písma v češtině i angličtině.
+
+Pokud Playwright není nainstalovaný v projektu, nastav `ANIBEST_PLAYWRIGHT_MODULE` na cestu k dostupnému modulu a případně `ANIBEST_BROWSER_EXECUTABLE` na spustitelný soubor Chromia. Oba skripty vytvoří vlastní izolované sestavení a používají výhradně testovací data.

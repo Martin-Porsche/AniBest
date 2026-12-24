@@ -82,7 +82,7 @@
   place-items: center;
   overflow: hidden;
   border-inline-end: 1px solid var(--line);
-  background: #141311;
+  background: var(--canvas);
 }
 
 .discover-emblem {
@@ -168,9 +168,9 @@
 .discover-view .discover-actions .discover-cameo-continue { grid-column: 1 / -1; }
 
 .discover-view .discover-actions .button-primary {
-  border-color: var(--primary-border, #e38068);
-  background: var(--primary, #ad362b);
-  color: var(--primary-ink, #f5eddc);
+  border-color: var(--primary-border);
+  background: var(--primary);
+  color: var(--primary-ink);
 }
 
 .discover-view .discover-actions .button-secondary {
@@ -187,9 +187,9 @@
 
 @media (hover: hover) {
   .discover-view .discover-actions .button-primary:not(:disabled, [aria-disabled="true"]):hover {
-    border-color: var(--primary-border, #e38068);
-    background: var(--primary-hover, #98291f);
-    color: var(--primary-ink, #f5eddc);
+    border-color: var(--primary-border);
+    background: var(--primary-hover);
+    color: var(--primary-ink);
   }
 
   .discover-view .discover-actions .button-secondary:not(:disabled, [aria-disabled="true"]):hover {
@@ -239,13 +239,20 @@
   }
 
   .discover-content {
+    --discover-content-padding: clamp(20px, 3cqi, 40px);
     align-content: center;
     gap: 9px;
-    padding: clamp(20px, 3cqi, 40px);
+    padding: var(--discover-content-padding);
+    font-size: clamp(1.875rem, calc(1.38rem + 1.35cqi), 2.5rem);
+    line-height: var(--type-title-leading);
+    /* Reserve the maximum text stack, not a blank row after a one-line heading. */
+    min-block-size: calc(2 * var(--discover-content-padding) + 2lh + 8.85rem + 24px);
   }
 
   .discover-content .anime-title {
-    font-size: clamp(1.875rem, calc(1.38rem + 1.35cqi), 2.5rem);
+    font-size: 1em;
+    block-size: auto;
+    max-block-size: 2lh;
   }
 
   .discover-content .discover-description {
@@ -257,9 +264,8 @@
   }
 
   .discover-view .discover-actions {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    justify-self: end;
-    inline-size: min(100%, 28rem);
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    margin-inline-start: clamp(11.25rem, 22cqi, 17.625rem);
   }
 }
 
@@ -275,6 +281,24 @@
     white-space: normal;
     text-wrap: balance;
     overflow-wrap: anywhere;
+  }
+}
+
+/* Use the extra vertical room of a tall phone for synopsis and artwork.
+   Short screens retain the compact card, including a visible Undo. */
+@media (min-height: 46rem) and (max-width: 39rem) {
+  @container discover (19.5rem <= width <= 28rem) {
+    .discover-view .discover-card {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      min-block-size: clamp(12.5rem, 27vh, 15rem);
+    }
+
+    .discover-content { align-content: center; padding-inline: 8px; gap: .25rem; }
+    .discover-content .discover-description {
+      block-size: 6em;
+      block-size: 4lh;
+      -webkit-line-clamp: 4;
+    }
   }
 }
 

@@ -32,10 +32,10 @@
 }
 
 .discover-view .catalog-genre[aria-pressed="true"] {
-  background: var(--discover-panel);
-  color: var(--discover-text);
+  background: var(--surface-raised);
+  color: var(--accent);
   text-decoration: underline;
-  text-decoration-color: var(--discover-muted);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 2px;
   text-underline-offset: .22em;
 }
@@ -48,10 +48,12 @@
 
 @container discover (min-width: 53rem) {
   .discover-view .catalog-genres { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .discover-view .catalog-genre { font-size: var(--type-small); }
 }
 
 .catalog-filters {
   min-inline-size: 0;
+  container: catalog-filters / inline-size;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface);
@@ -179,6 +181,13 @@
 @container discover (max-width: 13rem) {
   .discover-view .catalog-filter-summary { grid-template-columns: minmax(0, 1fr) auto; }
   .discover-view .catalog-filter-count { grid-area: 2 / 1; justify-self: start; }
+  .discover-view .catalog-filter-chevron { grid-area: 1 / 2; }
+}
+
+/* Keep the actual disclosure label intact in the narrower desktop rail. */
+@container catalog-filters (max-width: 15.5rem) {
+  .discover-view .catalog-filter-summary { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+  .discover-view .catalog-filter-count { grid-area: 2 / 1; justify-self: start; margin-inline-start: 24px; }
   .discover-view .catalog-filter-chevron { grid-area: 1 / 2; }
 }
 

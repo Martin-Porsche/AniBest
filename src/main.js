@@ -763,7 +763,8 @@ async function mutate(entry, deleteId, baseline, options = {}) {
       options.onSaved?.(result.entry, result.progressChanged)
       return true
     }
-    if (form) redrawAfterDialog = true
+    if (form && active()) redrawAfterDialog = true
+    else if (form) updateLibraryViews()
     report(result)
     return false
   } catch (error) {
@@ -1586,9 +1587,14 @@ async function undoDiscovery() {
         if (version !== authVersion) return
         if (lastDiscoveryAction === last) lastDiscoveryAction = null
         if (session?.user) await refresh()
-        if (version === authVersion && view === 'discover') {
+        if (version !== authVersion) return
+        if (view === 'discover' && !document.querySelector('dialog[open]')) {
           catalogView()
           show(tr('Záznam už se změnil. Nic jsem neodebrala.', 'This entry has changed. Nothing was removed.'), true)
+        } else {
+          // The rejected conditional delete may have adopted a newer guest snapshot.
+          // Reconcile the destination view without closing an editor/account dialog.
+          updateLibraryViews()
         }
         return
       }
@@ -1645,7 +1651,12 @@ async function discoveryAction(action, id) {
     if (!(await changeDiscoveryLibrary(entry))) {
       if (version !== authVersion) return
       if (session?.user) await refresh()
-      if (version === authVersion && view === 'discover' && discovery.filters === filters) show(tr('Titul už byl v knihovně. Nic jsem nepřepsala.', 'The title was already in your watchlist. Nothing was overwritten.'))
+      if (version !== authVersion) return
+      // A duplicate guest save can observe another tab's write before its notification.
+      // The transaction already adopted that snapshot; refresh the displayed view even
+      // when a later notification finds no additional change.
+      updateLibraryViews()
+      if (view === 'discover' && discovery.filters === filters) show(tr('Titul už byl v knihovně. Nic jsem nepřepsala.', 'The title was already in your watchlist. Nothing was overwritten.'))
       return
     }
     if (version !== authVersion) return

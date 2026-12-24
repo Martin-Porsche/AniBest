@@ -38,7 +38,7 @@
 .library-filters .button {
   justify-content: space-between;
   padding-inline: .62rem;
-  background: transparent;
+  background: var(--surface);
   white-space: normal;
 }
 
@@ -48,7 +48,7 @@
 }
 
 .library-filters .button[aria-pressed="true"] {
-  background: var(--surface);
+  background: var(--surface-raised);
   text-decoration: none;
 }
 
@@ -62,7 +62,7 @@
   min-inline-size: 1.4em;
   padding: 2px 4px;
   border-radius: 4px;
-  background: var(--surface-raised);
+  background: transparent;
   color: var(--muted);
   font-size: var(--type-caption);
   font-variant-numeric: tabular-nums;
@@ -97,7 +97,7 @@
 
 .library-continue > h2::after { border-block-start-color: var(--primary-border); }
 
-.library-section > .watchlist-grid { margin-block-start: 9px; }
+.library-section > .watchlist-grid { margin-block-start: 11px; }
 
 .watchlist-grid.library-list {
   grid-template-columns: minmax(0, 1fr);
@@ -108,7 +108,7 @@
 }
 
 .library-list > .library-record {
-  --library-cover-width: clamp(50px, 14vw, 58px);
+  --library-cover-width: clamp(50px, 16vw, 66px);
   display: grid;
   grid-template-columns: minmax(0, var(--library-cover-width)) minmax(0, 1fr);
   align-content: start;
@@ -126,7 +126,7 @@
 .library-cover {
   grid-row: 1 / span 2;
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: 5px;
   aspect-ratio: 7 / 10;
   background: var(--surface-raised);
 }
@@ -138,12 +138,6 @@
   block-size: 100%;
   padding: 4px;
   text-align: center;
-}
-
-.library-cover .anime-cover::after {
-  inset-block-start: -24%;
-  inset-inline-end: -38%;
-  inline-size: 68px;
 }
 
 .library-cover .anime-cover > span:first-child {
@@ -180,7 +174,8 @@
 .library-record .library-status {
   min-inline-size: 0;
   padding: 2px 5px;
-  border-radius: 3px;
+  border-radius: 4px;
+  border-color: transparent;
   background: var(--surface-raised);
   color: var(--foreground);
   overflow-wrap: anywhere;
@@ -323,7 +318,7 @@
 
   .library-list > .library-record,
   .library-list > .library-record + .library-record {
-    --library-cover-width: 68px;
+    --library-cover-width: 80px;
     padding: 14px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
@@ -358,7 +353,7 @@
   }
 
   #library-results:has(> .library-remainder) > .library-continue .library-record {
-    --library-cover-width: 56px;
+    --library-cover-width: 72px;
     padding: 12px;
     border: 0;
     border-radius: 0;

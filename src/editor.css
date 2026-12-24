@@ -14,12 +14,12 @@
 #editor :is(.editor-header, .editor-selected) > div { min-inline-size: 0; }
 #editor .editor-header {
   padding-block-end: 10px;
-  border-block-end: 3px double var(--line);
+  border-block-end: 1px solid var(--line);
 }
 #editor .editor-header > div { flex: 1 1 9rem; }
 #editor .editor-close { flex: none; }
 #editor .editor-header h2 { font-size: clamp(1.5rem, calc(1.25rem + 1vw), 1.875rem); letter-spacing: var(--type-heading-track); }
-#editor :is(#editor-description, .editor-meta, .editor-optional) { color: var(--muted); font-size: var(--type-small); line-height: 1.5; }
+#editor :is(#editor-description, .editor-meta, .editor-optional) { color: var(--muted); font-size: var(--type-small); line-height: 1.5; overflow-wrap: anywhere; }
 #editor #editor-description { margin-block-start: 4px; max-inline-size: 48ch; }
 #editor .editor-close { border-color: var(--control-line); color: var(--foreground); margin-inline-start: auto; }
 
@@ -92,7 +92,7 @@
 }
 #editor .editor-fields .field { gap: 5px; }
 #editor .editor-fields :is(input, select, textarea) { inline-size: 100%; font-size: 1rem; }
-#editor .editor-optional { font-weight: 400; }
+#editor .editor-optional, #editor .editor-fields .editor-meta { font-weight: 400; }
 #editor .editor-actions { display: flex; justify-content: flex-end; margin-block-start: 14px; }
 #editor .editor-remove {
   display: flex;
